@@ -1,0 +1,44 @@
+name: train
+
+on:
+  push:
+    paths:
+      - "data/**"
+      - "*.py"
+      - "requirements.txt"
+      - ".github/workflows/train.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: train-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # لحفظ weights/ في الفرع نفسه بعد التدريب
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      OPENBLAS_NUM_THREADS: "1" # التوازي بين المحاور، لا داخل كل مصفوفة
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python train.py
+      - run: cat weights/results.md >> "$GITHUB_STEP_SUMMARY"
+      # بعد التدريب، لأن اختبارات السلوك تفحص الأوزان الجديدة. الفاشل منها يمنع الحفظ.
+      - run: python -m pytest -q
+      - name: Commit weights
+        run: |
+          git add weights
+          if git diff --cached --quiet; then echo "الأوزان لم تتغير"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "train: update weights"
+          git push

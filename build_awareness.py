@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import sys
+from collections.abc import Callable
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -49,14 +50,15 @@ def event_of(obs: dict) -> int:
     return next((i for i, h in enumerate(happened, 1) if h), 0)  # بترتيب awareness.EVENTS
 
 
-def life(seed: int) -> tuple[np.ndarray, ...]:
+def life(seed: int, walker: Callable[[dict], int] | None = None) -> tuple[np.ndarray, ...]:
+    """حياة واحدة. `walker` من يختار الخطوات: من الحواس إلى رقم الفعل، والأصل منعكس بسيط."""
     from zubair.tools.world_probe import make_reflex
     from zubair.world import BODY_KEYS, World, body_deviations, to_vector
     from zubair.world.senses import DRIVE_WEIGHTS
     from zubair.world.world import SHELTER
 
     rng = np.random.default_rng(10**6 + seed)
-    world, reflex = World(seed=seed), make_reflex(seed)
+    world, reflex = World(seed=seed), walker or make_reflex(seed)
     home = [int(v.min()) for v in np.nonzero(world.terrain == SHELTER)][::-1]  # (x, y)
     obs, chance = world.observe(), rng.choice([0.1, 0.3, 0.6, 1.0])
     seen, before, after, actions, ys, asked, ends = np.ones(7), [], [], [], [], [], []

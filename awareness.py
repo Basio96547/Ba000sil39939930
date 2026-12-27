@@ -126,6 +126,10 @@ class Awareness:
         p = self.nets[region]
         return forward(p, scale(x, p["x_mean"], p["x_std"]))[1]
 
+    def feel(self, region: str, before: np.ndarray, action: np.ndarray, after: np.ndarray) -> np.ndarray:
+        """مخرج منطقة واحدة قبل تحويله إلى احتمالات، لمن يحتاجها وحدها (`motor.py`)."""
+        return self._run(region, REGIONS[region].wire(before, action, after))
+
     def judge(self, before: np.ndarray, action: np.ndarray, after: np.ndarray) -> dict[str, np.ndarray]:
         """حواس قبل الفعل (N, 273)، والفعل الذي أردتُه (N,)، والحواس بعده (N, 273).
 

@@ -207,7 +207,7 @@ class Talk:
         reading.reset()
         out = await self._do(web.say, text=text)
         if reading.query:  # أمره بالبحث: ما وجده يُعرض بنصه ومصدره، ولا يُحفظ إلا بإذنك
-            out["page"] = self._page(reading)
+            out |= {"page": self._page(reading), "said": []}  # جملته هنا تحيل إلى تبويب «يقرأ» في تطبيقه
             reading.query = ""
         return out
 

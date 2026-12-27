@@ -115,6 +115,13 @@ def test_the_bridge_reaches_the_root(ear):
     assert heard["إلى"][0].kind == "أداة" and heard["إلى"][0].root == ""
 
 
+def test_a_weak_reading_that_cannot_be_said_has_no_root(ear):
+    """قراءة من سبع لكلمة «لمست» لا تُنطق، وكانت توقف القراءة كلها."""
+    ((_, found),) = ear.hear("لمست")
+    assert found[0].word == "لَمَسَ" and found[0].root == "لمس"
+    assert any(h.root == "" and h.word for h in found)
+
+
 def test_text_without_arabic_is_silence(ear):
     assert ear.hear("") == [] and ear.hear("ok 123 !?") == []
 

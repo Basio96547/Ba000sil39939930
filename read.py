@@ -285,7 +285,10 @@ class Ear:
 
     def _meet(self, kind: int, said: Sounds, odds: float) -> Heard:
         word = spell(kind, said)
-        root = self.lobe.understand(word).root if said and len(said) < SLOTS else ""
+        try:
+            root = self.lobe.understand(word).root if said and len(said) < SLOTS else ""
+        except ValueError:  # قراءة ضعيفة لا تُنطق، مثل «لَامْسَ»: تبقى باحتمالها وبلا جذر
+            root = ""
         return Heard(word, KINDS[kind], root, odds)
 
 

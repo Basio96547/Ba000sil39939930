@@ -51,6 +51,15 @@ def test_fit_learns_a_curve_a_line_cannot():
     assert train.r2(y[1200:], train.linear(x[:1200], y[:1200], x[1200:])).mean() < 0.1
 
 
+def test_average_r2_rewards_the_mean_not_the_individual():
+    rng = np.random.default_rng(0)
+    known = rng.normal(size=(5000, 1))
+    y = known + rng.normal(0, 1.5, (5000, 1))  # ما يخص كل فرد ولا يعرفه النموذج
+    assert train.r2(y, known)[0] < 0.4 and train.average_r2(y, known)[0] > 0.95
+    assert train.average_r2(y, rng.normal(size=(5000, 1)))[0] < 0, "تخمين عشوائي لا يرتفع بالجمع"
+    assert train.average_r2(y, 3 * known)[0] < 0.5, "الاتجاه وحده لا يكفي، والمقدار يُحاسَب"
+
+
 # ————— الملفات —————
 
 

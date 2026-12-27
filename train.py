@@ -1,19 +1,21 @@
 """يدرّب شبكة لكل ملف في data/ ويحفظ أوزانها في weights/، ويكتب النتائج في weights/results.md.
 
+    python train.py               كل المحاور، واحدًا واحدًا
+    python train.py personality   محور واحد
+
 numpy وحده، بانتشار خلفي مكتوب باليد. القياس بتحقق متقاطع من 5 طيّات: كل صف يُتنبأ به مرة
 واحدة بشبكة لم تره ولم ترَ مجموعته (الشخص أو اليوم). ثم تُدرَّب الشبكة المحفوظة على الكل.
-
-R² = 1 تنبؤ تام، و0 لا أفضل من تخمين المتوسط.
 """
 
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
+import sys
 from pathlib import Path
 
 import numpy as np
 
-from nafs import AXES, PARAMS, Net, forward
+from build_data import RULES
+from nafs import AXES, Net, forward
 
 ROOT = Path(__file__).parent
 DATA, WEIGHTS = ROOT / "data", ROOT / "weights"
@@ -93,17 +95,31 @@ def r2(y: np.ndarray, guess: np.ndarray) -> np.ndarray:
     return 1 - ((y - guess) ** 2).sum(0) / ((y - y.mean(0)) ** 2).sum(0)
 
 
+def average_r2(y: np.ndarray, guess: np.ndarray, bins: int = 10) -> np.ndarray:
+    """R² لمتوسط الناس: تُرتَّب الصفوف بالتنبؤ في 10 مجموعات متساوية، ويُقارن متوسط كل مجموعة.
+
+    يقيس هل يصيب النموذج متوسط من يشبهون بعضهم، بعد أن يتلاشى بالجمع ما يخص كل فرد وحده.
+    """
+    out = []
+    for true, said in zip(y.T, guess.T, strict=True):
+        groups = np.array_split(np.argsort(said), bins)
+        means = np.array([(true[g].mean(), said[g].mean()) for g in groups])
+        out.append(r2(means[:, :1], means[:, 1:])[0])
+    return np.array(out)
+
+
 def linear(x: np.ndarray, y: np.ndarray, new: np.ndarray) -> np.ndarray:
-    add_one = lambda a: np.column_stack([a, np.ones(len(a))])
+    def add_one(a: np.ndarray) -> np.ndarray:
+        return np.column_stack([a, np.ones(len(a))])
+
     return add_one(new) @ np.linalg.lstsq(add_one(x), y, rcond=None)[0]
 
 
-def train_axis(axis: str) -> dict:
+def train_axis(axis: str) -> None:
     with np.load(DATA / f"{axis}.npz", allow_pickle=False) as f:
         d = {k: f[k] for k in f.files}
     x, y, group, meta = d["x"], d["y"], d["group"], {k: d[k] for k in ("x_names", "y_names", "source")}
-    human = str(d["source"]).startswith("بشر")
-    decay = DECAY_HUMAN if human else DECAY_RULES
+    decay = DECAY_RULES if axis in RULES else DECAY_HUMAN
     rng = np.random.default_rng(0)
 
     fold = held_out(group, FOLDS, rng)
@@ -114,60 +130,61 @@ def train_axis(axis: str) -> dict:
         net_guess[out] = net.predict(x[out])
         line_guess[out] = linear(x[~out], y[~out], x[out])
 
-    params = fit(x, y, group, decay, rng)
-    assert set(params) >= set(PARAMS)
-    score = r2(y, net_guess)
-    WEIGHTS.mkdir(exist_ok=True)
-    np.savez_compressed(WEIGHTS / f"{axis}.npz", **params, **meta, r2=score.astype(np.float32))
-    # «لا تغيير»: الشعور بعد الحدث يساوي ما قبله. متاح فقط حيث تحمل المدخلات الحال السابقة.
-    prior = [i for i, n in enumerate(d["x_names"]) if str(n).endswith(" قبل")]
-    return {
-        "axis": axis,
-        "source": str(d["source"]),
-        "human": human,
-        "each": dict(zip(map(str, d["y_names"]), score, strict=True)),
-        "net": score.mean(),
-        "line": r2(y, line_guess).mean(),
-        "same": r2(y, x[:, prior]).mean() if prior else None,
+    scores = {
+        "average": average_r2(y, net_guess),
+        "single": r2(y, net_guess),
+        "line": r2(y, line_guess),
     }
+    WEIGHTS.mkdir(exist_ok=True)
+    np.savez_compressed(
+        WEIGHTS / f"{axis}.npz",
+        **fit(x, y, group, decay, rng),
+        **meta,
+        **{f"r2_{k}": v.astype(np.float32) for k, v in scores.items()},
+    )
+    print(f"{axis}: " + "، ".join(f"{k} {v.mean():.1%}" for k, v in scores.items()), flush=True)
 
 
-def report(rows: list[dict]) -> str:
+def report() -> str:
+    """يُبنى من الأوزان المحفوظة، فيبقى كاملًا ولو دُرّب محور واحد."""
     lines = [
         "# نتائج التدريب",
         "",
-        "R² على صفوف لم ترها الشبكة: 1 تنبؤ تام، و0 لا أفضل من تخمين المتوسط.",
+        "كل الأرقام R² على صفوف لم ترها الشبكة: 100% تنبؤ تام، و0% لا أفضل من تخمين المتوسط.",
         "",
-        "## محاور تعلّمت من بشر",
+        "- **متوسط الناس**: هل يصيب متوسط مجموعة من الناس المتشابهين؟",
+        "- **فرد بعينه**: هل يصيب شخصًا واحدًا، أو لحظة واحدة؟ البشر المتشابهون يختلفون، فله سقف.",
         "",
-        "| المحور | المصدر | الشبكة | نموذج خطي | «لا تغيير» |",
+        "| المحور | تعلّم من | متوسط الناس | فرد بعينه | خط الأساس: نموذج خطي للفرد |",
         "|---|---|---|---|---|",
     ]
-    for r in (r for r in rows if r["human"]):
-        same = "—" if r["same"] is None else f"{r['same']:.2f}"
-        lines.append(f"| `{r['axis']}` | {r['source']} | {r['net']:.2f} | {r['line']:.2f} | {same} |")
-    lines += ["", "تفصيل كل مخرج:", ""]
-    for r in (r for r in rows if r["human"]):
-        lines.append(f"- `{r['axis']}`: " + "، ".join(f"{n} {v:.2f}" for n, v in r["each"].items()))
+    details = []
+    for axis in AXES:
+        with np.load(WEIGHTS / f"{axis}.npz", allow_pickle=False) as f:
+            average, single, line = (f[f"r2_{k}"] for k in ("average", "single", "line"))
+            names, source = f["y_names"], str(f["source"])
+        cells = " | ".join(f"{v.mean():.1%}" for v in (average, single, line))
+        lines.append(f"| `{axis}` | {source} | {cells} |")
+        each = "، ".join(f"{n} {a:.0%} ({s:.0%})" for n, a, s in zip(names, average, single, strict=True))
+        details.append(f"- `{axis}`: {each}")
     lines += [
         "",
-        "## محاور تعلّمت من قواعد الدراسة",
+        "نسب محاور القواعد تقيس إتقان الشبكة للقاعدة، ولا تقول شيئًا عن دقتها على البشر.",
         "",
-        "الرقم هنا يقيس إتقان الشبكة للقاعدة، ولا يقول شيئًا عن دقتها على البشر.",
+        "## كل مخرج: متوسط الناس (فرد بعينه)",
         "",
-        "| المحور | الشبكة | نموذج خطي |",
-        "|---|---|---|",
+        *details,
     ]
-    lines += [f"| `{r['axis']}` | {r['net']:.3f} | {r['line']:.3f} |" for r in rows if not r["human"]]
     return "\n".join(lines) + "\n"
 
 
 def main() -> None:
-    with ProcessPoolExecutor() as pool:
-        rows = list(pool.map(train_axis, AXES))
-    text = report(rows)
-    (WEIGHTS / "results.md").write_text(text, encoding="utf-8")
-    print(text)
+    chosen = sys.argv[1:] or AXES
+    if unknown := set(chosen) - set(AXES):
+        raise SystemExit(f"محاور غير معروفة: {sorted(unknown)}. المتاح: {', '.join(AXES)}")
+    for axis in chosen:
+        train_axis(axis)
+    (WEIGHTS / "results.md").write_text(report(), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONUTF8: "1"
-      OPENBLAS_NUM_THREADS: "1" # التوازي بين المحاور، لا داخل كل مصفوفة
+      OPENBLAS_NUM_THREADS: "1" # المصفوفات صغيرة، والخيوط تبطئها
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -30,7 +30,14 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python train.py
+      - run: python train.py personality
+      - run: python train.py emotion
+      - run: python train.py resilience
+      - run: python train.py thinking
+      - run: python train.py regulation
+      - run: python train.py experience
+      - run: python train.py motivation
+      - run: python train.py defence
       - run: cat weights/results.md >> "$GITHUB_STEP_SUMMARY"
       # بعد التدريب، لأن اختبارات السلوك تفحص الأوزان الجديدة. الفاشل منها يمنع الحفظ.
       - run: python -m pytest -q

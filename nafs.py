@@ -125,9 +125,8 @@ class Nafs:
     def __post_init__(self) -> None:
         _check_unit(self.person, skip=TRAITS)
         self.nets = {a: Net.load(self.folder / f"{a}.npz") for a in AXES}
-        _, anxiety_now, low_mood = self.nets["personality"](*(getattr(self.person, t) for t in TRAITS))
-        # المعتاد عند هذا الشخص. لا قياس يربط السمات بالغضب أو السعادة هنا، فبقيا عند متوسط الناس.
-        self.baseline = np.array([0.0, low_mood, anxiety_now, 0.0, anxiety_now], np.float32)
+        # المعتاد عند هذا الشخص في كل شعور
+        self.baseline = self.nets["personality"](*(getattr(self.person, t) for t in TRAITS))
         self.state = self.baseline.copy()
 
     def live(self, e: Event) -> dict[str, float]:

@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from build_data import RULES
-from nafs import AXES, Net, forward
+from nafs import AXES, PARAMS, Net, forward
 
 ROOT = Path(__file__).parent
 DATA, WEIGHTS = ROOT / "data", ROOT / "weights"
@@ -27,12 +27,12 @@ DECAY_HUMAN, DECAY_RULES = 0.03, 0.0
 Params = dict[str, np.ndarray]
 
 
-def init(n_x: int, n_y: int, rng: np.random.Generator, dtype=np.float32) -> Params:
+def init(n_x: int, n_y: int, rng: np.random.Generator, dtype=np.float32, hidden: int = HIDDEN) -> Params:
     return {
         "skip": np.zeros((n_x, n_y), dtype),
-        "w1": rng.normal(0, n_x**-0.5, (n_x, HIDDEN)).astype(dtype),
-        "b1": np.zeros(HIDDEN, dtype),
-        "w2": np.zeros((HIDDEN, n_y), dtype),  # يبدأ خطيًا، فلا ينحني إلا إذا أفاده ذلك
+        "w1": rng.normal(0, n_x**-0.5, (n_x, hidden)).astype(dtype),
+        "b1": np.zeros(hidden, dtype),
+        "w2": np.zeros((hidden, n_y), dtype),  # يبدأ خطيًا، فلا ينحني إلا إذا أفاده ذلك
         "b2": np.zeros(n_y, dtype),
     }
 
@@ -58,8 +58,19 @@ def held_out(group: np.ndarray, share: int, rng: np.random.Generator) -> np.ndar
     return (rng.permutation(len(ids)) % share)[inverse]
 
 
-def fit(x: np.ndarray, y: np.ndarray, group: np.ndarray, decay: float, rng) -> Params:
-    """Adam مع توقف مبكر على خُمس المجموعات، ويعيد الأوزان ومعايرتها."""
+def fit(
+    x: np.ndarray,
+    y: np.ndarray,
+    group: np.ndarray,
+    decay: float,
+    rng: np.random.Generator,
+    hidden: int = HIDDEN,
+    start: Params | None = None,
+) -> Params:
+    """Adam مع توقف مبكر على خُمس المجموعات، ويعيد الأوزان ومعايرتها.
+
+    start: أوزان يُكمَل منها التدريب. الوصلة التي قيمتها صفر فيها مقطوعة، وتبقى مقطوعة.
+    """
     val = held_out(group, 5, rng) == 0
     scale = {
         "x_mean": x[~val].mean(0),
@@ -69,12 +80,17 @@ def fit(x: np.ndarray, y: np.ndarray, group: np.ndarray, decay: float, rng) -> P
     }
     xs, ys = (x - scale["x_mean"]) / scale["x_std"], (y - scale["y_mean"]) / scale["y_std"]
     tx, ty = xs[~val], ys[~val]
-    p = init(x.shape[1], y.shape[1], rng)
+    if start is None:
+        p, alive = init(x.shape[1], y.shape[1], rng, hidden=hidden), {}
+    else:
+        p = {k: start[k] for k in PARAMS}
+        alive = {k: p[k] != 0 for k in ("skip", "w1", "w2")}
     m, s = ({k: np.zeros_like(v) for k, v in p.items()} for _ in range(2))
     best, best_loss, waited = p, np.inf, 0
     for t in range(1, MAX_STEPS + 1):
         i = rng.integers(0, len(tx), BATCH)
         for k, g in loss_and_grads(p, tx[i], ty[i], decay)[1].items():
+            g = g * alive.get(k, True)
             m[k] = 0.9 * m[k] + 0.1 * g
             s[k] = 0.999 * s[k] + 0.001 * g * g
             p[k] = p[k] - LR * (m[k] / (1 - 0.9**t)) / (np.sqrt(s[k] / (1 - 0.999**t)) + 1e-8)

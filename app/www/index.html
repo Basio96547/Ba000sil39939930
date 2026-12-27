@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>المخ الواحد</title>
+<meta name="claude:search" content="تطبيق يشغّل مخًا صغيرًا حيًا في جسد وعالم مصغّر، على الجهاز نفسه. تشاهده يعيش على خريطة يرسمها من ذاكرته، وتدفعه، وتقلب طعامه، وتمتحنه على خرائط تختارها، وتكلّمه فيجيب عن حياته وعما علّمته. صفحة عربية بلون وردي دافئ وخريطة كبيرة. تشبه محاكاة حياة أو لعبة تماغوتشي علمية.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>المخ الواحد</h1>
+  <p id="clock">يستيقظ</p>
+</header>
+
+<div id="boot" role="status">
+  <p id="bootText">يجهّز بايثون</p>
+  <div class="bar"><i id="bootBar"></i></div>
+  <p class="soft">يعمل المخ على جهازك أنت. أول مرة تأخذ ثواني.</p>
+</div>
+
+<nav aria-label="الأقسام">
+  <a href="#life">حياته</a><a href="#talk">كلام</a><a href="#exam">امتحان</a><a href="#person">إنسان</a><a href="#proof">تحقّق</a>
+</nav>
+
+<main>
+<section id="life">
+  <div class="stage">
+    <canvas id="map" role="img" aria-label="الخريطة كما يتذكرها"></canvas>
+    <div class="row over">
+      <button id="play" class="main" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playIcon" d="M7 4v16l13-8z"/></svg><span>عِش</span></button>
+      <div class="seg" role="group" aria-label="السرعة">
+        <button data-speed="3">هادئ</button><button data-speed="14">عادي</button><button data-speed="400">قصوى</button>
+      </div>
+    </div>
+    <label class="tick"><input type="checkbox" id="real"> قارن بالعالم كما هو</label>
+  </div>
+
+  <div class="side">
+    <div class="says">
+      <p id="speech" class="naskh">…</p>
+      <p id="truth" class="soft"></p>
+      <button id="ask">ماذا فعلتَ آخر مرة؟</button>
+    </div>
+    <div class="figures">
+      <p><b id="mean">0.000</b><span>بُعد جسده عن توازنه، من أول حياته. الصفر راحة تامة</span></p>
+      <p><b id="honest">—</b><span id="honestNote">صدق «سأذهب إلى»</span></p>
+    </div>
+    <h2>حاجاته الآن</h2>
+    <div id="needs" class="rows"></div>
+    <h2>ما يتنافس في مخه</h2>
+    <div id="offers" class="rows"></div>
+  </div>
+
+  <div class="wide">
+    <h2>جرّبه بيدك</h2>
+    <div class="tests">
+      <div>
+        <h3>ادفعه</h3>
+        <p class="soft">لا يُقال له إنه دُفع. يحكم وحده: أنا تحركت أم غيري؟</p>
+        <div class="pad" role="group" aria-label="ادفعه">
+          <button data-push="شمال" aria-label="شمالًا"><svg viewBox="0 0 24 24"><path d="M12 5l8 12H4z"/></svg></button>
+          <button data-push="غرب" aria-label="غربًا"><svg viewBox="0 0 24 24"><path d="M5 12l12-8v16z"/></svg></button>
+          <button data-push="شرق" aria-label="شرقًا"><svg viewBox="0 0 24 24"><path d="M19 12L7 4v16z"/></svg></button>
+          <button data-push="جنوب" aria-label="جنوبًا"><svg viewBox="0 0 24 24"><path d="M12 19L4 7h16z"/></svg></button>
+        </div>
+        <p id="pushed" role="status"></p>
+        <p id="mine" class="soft"></p>
+      </div>
+      <div>
+        <h3>اقلب طعامه</h3>
+        <p class="soft">الأحمر لا يعود يُشبع، والبنفسجي يُشبع بدل أن يُسمّم. لا أحد يخبره. ينزل حاله أولًا، ثم يتعلم في آلاف النبضات. شغّل السرعة القصوى وراقب أعمدة أيامه.</p>
+        <button id="flip" aria-pressed="false">اقلب الطعام</button>
+        <p id="learning" class="soft"></p>
+      </div>
+      <div>
+        <h3>انقله</h3>
+        <p class="soft">خريطة جديدة ينسى فيها المكان ويبقى ما تعلّمه، أو مخ وُلد للتو.</p>
+        <button id="move">خريطة جديدة</button>
+        <button id="born">مخ جديد</button>
+      </div>
+    </div>
+    <h2>كل يوم من حياته</h2>
+    <div id="days" class="days"></div>
+    <p id="daysNote" class="soft"></p>
+    <h2>حال النفس</h2>
+    <p class="soft">خمسة أرقام تخرج من شبكات النفس حين تخيب توقعات جسده أو تصيب. أرقام تُقاس، ولا يقرؤها أي قرار، وليست دليلًا على شعور.</p>
+    <div id="feelings" class="rows"></div>
+    <p id="saved" class="soft"></p>
+  </div>
+</section>
+
+<section id="talk" hidden>
+  <div class="chat">
+    <div id="thread" class="thread" role="log" aria-label="المحادثة">
+      <p class="intro">اسأله عن حياته، أو علّمه شيئًا ثم اسأله عنه.</p>
+    </div>
+    <div id="tries" class="chips"></div>
+    <form id="sayForm" class="say">
+      <button type="button" id="shot" aria-label="أرِه صورة" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4l-1.5 2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.5L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg></button>
+      <input id="say" type="text" dir="rtl" maxlength="300" autocomplete="off" enterkeyhint="send" aria-label="اكتب له" placeholder="يستيقظ دماغ زبير" disabled>
+      <button class="main" id="send" disabled>أرسل</button>
+      <input id="photo" type="file" accept="image/*" hidden>
+    </form>
+  </div>
+  <label class="tick"><input type="checkbox" id="curious" disabled> يبحث ويتعلم وحده من الإنترنت</label>
+  <p class="soft">من ويكيبيديا العربية و«المعرفة» و«موضوع»، ويستشهد أحيانًا بنموذج مفتوح على الويب (<bdi>pollinations</bdi>). يُرسل إليها اسم الموضوع وحده، وكل ما سواه يبقى على جهازك.</p>
+  <details id="reading"><summary>كيف يقرأ الكلمة؟</summary>
+    <p>يقرؤها بلا تشكيل، ويعيدها إلى أصلها، ويقول ما يعرفه جسده منها.</p>
+    <form id="wordForm" class="form">
+      <label class="grow">الكلام <input id="text" type="text" dir="rtl" maxlength="80" value="يشرب الماء" required></label>
+      <button class="main">اقرأ</button>
+    </form>
+    <div id="heard" role="status"></div>
+  </details>
+</section>
+
+<section id="exam" hidden>
+  <h2 class="big">امتحنه بنفسك</h2>
+  <p>اختر رقم أي خريطة. يعيش عليها أربعة، كل واحد يحرّك الجسد نفسه في العالم نفسه، وتُحسب النتيجة الآن على جهازك.</p>
+  <form id="examForm" class="form">
+    <label>رقم أول خريطة <input id="seed" type="number" min="0" max="4000000000" inputmode="numeric" required></label>
+    <label>كم خريطة <select id="maps"><option>1</option><option selected>3</option><option>6</option></select></label>
+    <label>كم نبضة <select id="ticks"><option>500</option><option selected>1000</option><option>3000</option></select></label>
+    <button class="main">ابدأ الامتحان</button>
+  </form>
+  <p id="examNote" class="soft" role="status"></p>
+  <div id="examBars" class="exam"></div>
+  <div id="examTable" class="scroll"></div>
+  <h2>ما نُشر من المختبر</h2>
+  <p class="soft">96 خريطة لم يرها، و3000 نبضة على كل منها. الشروط كُتبت قبل الامتحان.</p>
+  <div class="exam">
+    <p><span>المخ الواحد</span><i style="--w:6.5%"></i><b>0.022</b></p>
+    <p><span>الحركة وحدها</span><i style="--w:60.4%"></i><b>0.204</b></p>
+    <p><span>منعكس مكتوب باليد</span><i style="--w:100%"></i><b>0.338</b></p>
+  </div>
+</section>
+
+<section id="person" hidden>
+  <h2 class="big">نفس إنسان</h2>
+  <p>هنا لا جسد ولا خريطة: شخص له سمات، تقع له أحداث، وتمرّ عليه ساعات. تعلّمت الشبكات من قياسات على بشر ومن قواعد الدراسة النفسية.</p>
+  <div class="two">
+    <form id="traits" class="sliders"></form>
+    <div>
+      <div id="events" class="chips"></div>
+      <p id="story" class="soft"></p>
+      <div id="felt" class="rows"></div>
+      <p class="soft">البُعد عن المعتاد عند هذا الشخص، بالانحراف المعياري. الوسط هو المعتاد.</p>
+    </div>
+  </div>
+  <h2>عشر سنوات بقرارين</h2>
+  <p class="soft">الحُصين يتخيل. تعلّم من عالم مصنوع من قواعد معلنة، فليس توقعًا لحياة أحد.</p>
+  <form id="plans" class="form">
+    <label>القرار الأول <select id="planA"></select></label>
+    <label>القرار الثاني <select id="planB"></select></label>
+  </form>
+  <div id="future" class="scroll"></div>
+</section>
+
+<section id="proof" hidden>
+  <h2 class="big">هل هذا حقيقي؟</h2>
+  <p>لا تصدّقني. أعد الحساب.</p>
+  <h3>أعد حياة المختبر</h3>
+  <p id="labNote">حياة عاشها المخ في المختبر على خريطة معيّنة، وسُجّل كل فعل فيها. يعيشها الآن على جهازك من أولها، ثم نقارن فعلًا بفعل.</p>
+  <button id="lab" class="main">أعدها الآن</button>
+  <div class="bar"><i id="labBar"></i></div>
+  <p id="labSays" role="status"></p>
+  <h3>أوزانه هي أوزان المستودع</h3>
+  <p id="printsNote"></p>
+  <details><summary>بصمة كل ملف</summary><div id="prints" class="scroll"></div></details>
+  <h3>ما ليس هذا</h3>
+  <ul>
+    <li>ليس وعيًا ولا شعورًا. هي شبكات صغيرة تُخرج أرقامًا، وتُعرض كما هي.</li>
+    <li>العالم لعبة مصغّرة: 16×16 خانة، بعالم زبير وجسده.</li>
+    <li>حين يعود الطعام كما كان بعد قلبه، لا يعود المخ فورًا كما كان. هذا نقص معروف فيه.</li>
+    <li>يقول «سأذهب إلى» ولا يبلغ أحيانًا. في المختبر صدق في 86.6% منها، والعدّاد في «حياته» يحسب ما تراه أنت.</li>
+    <li>في «كلام» يجيب جسده عن حياته، ويجيب دماغ زبير عن الباقي. وُلد زبير هنا جديدًا، فلا يعرف ما علّمته في تطبيقه.</li>
+    <li>شبكة الجينات <bdi>brain.npz</bdi> في المستودع ولا تعمل هنا، لأن مدخلها عينة دماغ لا جسد ولا إنسان.</li>
+  </ul>
+</section>
+</main>
+<script type="module" src="app.mjs"></script>
+</body>
+</html>

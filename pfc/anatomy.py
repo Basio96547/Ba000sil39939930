@@ -1,7 +1,7 @@
 """تشريح القشرة: كم خلية وكم اتصالًا، وأين، وبأي كلفة. والتقليم بحسب الحاجة.
 
-قانون واحد: الخلية التي لا يتغير السلوك بغيابها تُزال، وما كانت تقوله في المتوسط يُضاف إلى عتبة من
-يسمعها. فلا يُكتب هنا حجم أي منطقة: يخرج من حاجة العالم الذي تعيش فيه.
+قانون واحد بوجهين. الخلية التي لا يتغير السلوك بغيابها تُزال، وما كانت تقوله في المتوسط يُضاف إلى عتبة
+من يسمعها. والمخطِّط إن لم يجد ما يستغني عنه فهو أصغر من حاجته، فينمو.
 """
 
 from __future__ import annotations
@@ -66,6 +66,30 @@ def without(p: net.Params, region: str, i: int, usual: np.ndarray) -> net.Params
         q[b2] = p[b2] + usual[i] * p[w2][i]
         q[w1], q[b1], q[w2] = np.delete(p[w1], i, 1), np.delete(p[b1], i), np.delete(p[w2], i, 0)
     return {k: v.astype(p[k].dtype) for k, v in q.items()}
+
+
+def grow(p: net.Params, extra: int, rng: np.random.Generator) -> net.Params:
+    """خلايا جديدة في المخطِّط. تولد مستمعة وصامتة: لا يتغير السلوك حتى تتعلم أن تقول شيئًا."""
+    q, old = dict(p), neurons(p)["plan"]
+    new = old + extra
+    slot = np.r_[np.arange(old), new + np.arange(old)]  # مكان القديم بين مداخل 2·new
+    for k in ("plan_x", "plan_m", "plan_b", "plan_h", "plan_q"):
+        v = p[k]
+        if k == "plan_h":
+            v = v.reshape(5, old, 2 * old)
+            wide = np.zeros((5, new, 2 * new), v.dtype)
+            wide[:, :old] = rng.normal(0, (5 * new) ** -0.5, (5, old, 2 * new))
+            wide[:, :old, slot] = v
+            q[k] = wide.reshape(5 * new, 2 * new)
+        elif k == "plan_q":
+            q[k] = np.concatenate([v, np.zeros((extra, 4), v.dtype)])
+        elif k == "plan_b":
+            q[k] = np.zeros(2 * new, v.dtype)
+            q[k][slot] = v
+        else:
+            q[k] = rng.normal(0, len(v) ** -0.5, (len(v), 2 * new)).astype(v.dtype)
+            q[k][:, slot] = v
+    return q
 
 
 def slow(p: net.Params, w: world.Worlds, heard: np.ndarray):

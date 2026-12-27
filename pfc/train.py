@@ -2,7 +2,8 @@
 
 1. النمو: تولد بخلايا أكثر من الحاجة. من كل مكان في كل متاهة تُجرَّب الأفعال الأربعة، ثم تُكمل الشبكة
    بسياستها هي بضع خطوات، وتتعلم مما حدث فعلًا. لا يُعطى لها الحل الأمثل أبدًا.
-2. التقليم: تُزال كل خلية لا يتغير السلوك بغيابها (`pfc/anatomy.py`)، ثم تتدرب قليلًا لتثبت.
+2. التقليم: تُزال كل خلية لا يتغير السلوك بغيابها (`pfc/anatomy.py`). وإن لم يستغنِ المخطِّط عن شيء
+   تولد فيه خلايا جديدة ويُعاد التدريب. ثم تقليم أخير وتدريب قصير ليثبت.
 3. المراقبة: تُجمَّد الشبكة الأولى، وتتعلم الثانية أن تتنبأ من نشاطها وحده: لو أطلتُ التفكير، هل كنت
    سأبقى على هذا الاختيار؟ ثم تُقلَّم بالقانون نفسه.
 """
@@ -23,9 +24,11 @@ from pfc.cortex import WEIGHTS, confidence, thoughts
 
 WORKERS, WORLDS = 4, 16  # 64 متاهة في كل تحديث
 STEPS, LR = 8000, 2e-3
-SETTLE_STEPS, SETTLE_LR = 2500, 7e-4  # بعد التقليم
+GROWTH, GROW_STEPS, GROW_LR = 24, 5000, 1.5e-3  # خلايا تُضاف إلى المخطِّط إن لم يستغنِ عن شيء
+SETTLE_STEPS, SETTLE_LR = 2500, 5e-4  # بعد التقليم الأخير
 ALLOWED = 0.02  # أكبر انحراف متوسط يُسمح للتقليم أن يُحدثه في تقديراته
-LIVED = 6  # كم خطوة يعيشها فعلًا قبل أن يعتمد على تقديره
+LIVED, LIVES = 10, 4  # كم خطوة يعيشها فعلًا قبل أن يعتمد على تقديره، وكم مرة يعيد كل تجربة
+THOUGHTS = (14, 41)
 MEMORY_SPAN = 20  # أطول انتظار في التدريب
 HABIT_GAMMA = 0.5  # قصر نظر المسار الاندفاعي
 SEED = 1000  # بذور التطوير ≥ 100، وبذور الامتحان 0–4 لا تُستعمل هنا
@@ -87,8 +90,11 @@ def learn(p: net.Params, w: world.Worlds, heard: np.ndarray, thoughts: int, rng:
     m, tape = net.memory_forward(p, heard)
     qs, cache = net.plan_forward(p, x, np.repeat(m, 2, 0), thoughts)
     flat = (n, -1, 4)  # بلا مفتاح ثم به = الحالات S
-    target, (reward, after, done) = live(w, qs[-1].reshape(flat), LIVED, rng)
-    mask = (w.valid[..., None] / (4 * w.valid.sum())).astype(np.float32)
+    lives = [live(w, qs[-1].reshape(flat), LIVED, rng) for _ in range(LIVES)]
+    target, (reward, after, done) = np.mean([t for t, _ in lives], 0), lives[0][1]
+    # ضجيج العائد يكبر مع القيمة، فالخطأ يُقاس نسبةً إليها: وإلا ضاعت الفروق الصغيرة في الأهداف البعيدة
+    mask = w.valid / (0.2 + np.clip(qs[-1].reshape(flat).max(-1), 0, 1)) ** 2
+    mask = (mask / (4 * mask.sum())).astype(np.float32)[..., None]
 
     share = np.arange(1, thoughts + 1, dtype=np.float32) ** 2  # آخر التفكير أهم من أوله
     share /= share.sum()
@@ -149,7 +155,7 @@ def train_planner(begin: net.Params, steps: int, lr: float, seed: int = SEED) ->
     every = np.frombuffer(grads, np.float32).reshape(WORKERS, size)
     adam, smooth, clock, seen = Adam(size), flat.copy(), time.time(), []
     for t in range(1, steps + 1):
-        thoughts.value = int(rng.integers(14, 31))
+        thoughts.value = int(rng.integers(*THOUGHTS))
         start.wait(120)
         finish.wait(120)
         g = every.mean(0)
@@ -230,7 +236,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=STEPS)
     steps = parser.parse_args().steps
     p = train_planner(net.init(np.random.default_rng(SEED)), steps, LR)
-    p = train_planner(shrink(p), SETTLE_STEPS, SETTLE_LR, SEED + 5)
+    born = anatomy.neurons(p)["plan"]
+    p = shrink(p)
+    if anatomy.neurons(p)["plan"] == born:
+        p = anatomy.grow(p, GROWTH, np.random.default_rng(SEED + 6))
+        p = shrink(train_planner(p, GROW_STEPS, GROW_LR, SEED + 10))
+    p = train_planner(p, SETTLE_STEPS, SETTLE_LR, SEED + 20)
     p = train_monitor(p)
     WEIGHTS.parent.mkdir(exist_ok=True)
     np.savez_compressed(WEIGHTS, **p)

@@ -117,9 +117,11 @@ def sit(seed: int, params=None) -> dict[str, np.ndarray]:
     right, impulse, brief = right_at(final), right_at(q[0]), right_at(q[1])
 
     wrong_first = ok & ~impulse
-    start = np.array([rng.choice(np.flatnonzero(v[: v.size // 2])) for v in ok])
+    begin = ok[:, : ok.shape[1] // 2]  # بلا مفتاح
+    some = begin.any(1)  # في متاهات نادرة لا يُبلغ شيء من أي مكان، فلا بداية لها
+    start = np.where(begin, rng.random(begin.shape), -1).argmax(1)
     row = np.arange(n)
-    planned = lambda v: (best[row, start] - route_value(w, v, start) <= MARGIN).mean()
+    planned = lambda v: (best[row, start] - route_value(w, v, start) <= MARGIN)[some].mean()
     explained = lambda v: 1 - ((v - truth)[w.valid] ** 2).sum() / ((truth[w.valid] - truth[w.valid].mean()) ** 2).sum()
 
     sweet = np.isclose(w.reward, world.SWEET)  # (N, S, 4)
@@ -138,7 +140,7 @@ def sit(seed: int, params=None) -> dict[str, np.ndarray]:
     two = np.sort(q_then, -1)
     gap = (two[..., -1] - two[..., -2])[ok]
 
-    worth = far[row, start] > near[row, start] + MARGIN
+    worth = some & (far[row, start] > near[row, start] + MARGIN)
     trip = world.Worlds(*(getattr(w, f)[worth] for f in w.__slots__))
     runs = [journeys(c, trip, start[worth], np.random.default_rng(seed + 50), f) for f in (False, True)]
     arrived = [(r[r >= 0] == 1).mean() for r in runs]

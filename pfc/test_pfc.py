@@ -45,7 +45,7 @@ def test_gradients_flow_from_the_plan_back_to_the_first_cue():
     grad_check(lambda: run()[0], {k: p[k] for k in names}, grads, rng)
 
 
-@pytest.mark.parametrize(("name", "width"), [("habit", net.FEATURES * 25), ("meta", net.PLAN + 8)])
+@pytest.mark.parametrize(("name", "width"), [("habit", net.FEATURES * 25), ("meta", net.PLAN + net.SIGNALS)])
 def test_gradients_of_the_small_nets(name, width):
     rng = np.random.default_rng(2)
     p = net.init(rng, np.float64)
@@ -118,12 +118,10 @@ def test_removing_a_silent_neuron_changes_nothing(region):
     rng = np.random.default_rng(5)
     p, w = net.init(rng, np.float64), world.make(3, rng)
     before = anatomy.neurons(p)
-    for k in {"mem": ["plan_m", "mem_h"], "plan": ["plan_h", "plan_q", "meta_w1"]}.get(region, [f"{region}_w2"]):
+    for k in {"mem": ["plan_m", "mem_h"], "plan": ["plan_h", "plan_q"]}.get(region, [f"{region}_w2"]):
         rows = [2 + d * before["plan"] for d in range(5)] if k == "plan_h" else [2]
         p[k][rows] = 0  # لا أحد يسمع الخلية 2
     cut = anatomy.without(p, region, 2, np.full(before[region], 0.7))
-    if region == "plan":
-        cut["meta_w1"] = np.delete(p["meta_w1"], 2, 0)
     assert anatomy.neurons(cut) == before | {region: before[region] - 1}
 
     def outcome(p):
@@ -131,7 +129,8 @@ def test_removing_a_silent_neuron_changes_nothing(region):
         for k, (q, inner) in enumerate(thoughts(p, w.seen(), np.repeat(m, 2, 0))):
             if k == 4:
                 fast = net.mlp_forward(p, "habit", net.look_around(w.seen()))[0]
-                return np.concatenate([q.ravel(), fast.ravel(), confidence(p, inner).ravel()])
+                sure = [] if region == "plan" else confidence(p, inner).ravel()  # تُدرَّب من جديد بعد تقليم المخطِّط
+                return np.concatenate([q.ravel(), fast.ravel(), sure])
 
     np.testing.assert_allclose(outcome(p), outcome(cut), atol=1e-12)
 
@@ -157,3 +156,13 @@ def test_deciding_live_equals_the_exam_shortcut():
     assert len(set(together.thoughts)) > 1
     np.testing.assert_array_equal(together.thoughts, [d.thoughts[0] for d in alone])
     np.testing.assert_allclose(together.values, [d.values[0] for d in alone], atol=1e-4)
+
+
+def test_new_neurons_are_born_silent():
+    from pfc import anatomy
+
+    rng = np.random.default_rng(8)
+    p, w = net.init(rng, np.float64), world.make(3, rng)
+    bigger, heard = anatomy.grow(p, 5, rng), world.cues(w.goal, 4, rng)
+    assert anatomy.neurons(bigger)["plan"] == net.PLAN + 5
+    np.testing.assert_allclose(anatomy.slow(bigger, w, heard)[0], anatomy.slow(p, w, heard)[0], atol=1e-12)

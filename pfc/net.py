@@ -15,6 +15,7 @@ from pfc.world import FEATURES, GOALS, WALL
 Params = dict[str, np.ndarray]
 CUE = GOALS + 1  # لون الصندوق + إشارة «هذه لك»
 MEMORY, PLAN, HABIT, META = 16, 40, 64, 48
+SIGNALS = 17  # ما تراه المراقبة فوق نشاط الخلايا، انظر cortex.thoughts
 VIEW = 2  # مدى نظر المسار الاندفاعي بالخانات
 
 
@@ -35,7 +36,7 @@ def init(rng: np.random.Generator, dtype=np.float32) -> Params:
         "plan_q": w(PLAN, 4, 0.1),
         "plan_qb": np.zeros(4, dtype),
         **init_mlp("habit", FEATURES * (2 * VIEW + 1) ** 2, HABIT, 4, rng, dtype),
-        **init_mlp("meta", PLAN + 8, META, 1, rng, dtype),
+        **init_mlp("meta", PLAN + SIGNALS, META, 1, rng, dtype),
     }
 
 

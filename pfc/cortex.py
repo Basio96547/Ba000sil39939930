@@ -28,21 +28,27 @@ PATIENCE = 40  # أقصى خطوات تفكير
 def thoughts(p: net.Params, x: np.ndarray, m: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """يولّد (القيم، ما تراه المراقبة) لكل خانة: الاندفاع أولًا، ثم بعد كل خطوة تفكير.
 
-    المراقبة ترى نشاط المخطِّط في الخانة، وقيمه الأربع، وتغيّرها منذ الخطوة السابقة. ولا ترى العالم.
+    المراقبة لا ترى العالم. ترى نشاط المخطِّط في الخانة، وقيمه الأربع وتغيّرها منذ الخطوة السابقة، وتقدّم
+    الخيار الأول على البقية، وكم ما زال نشاطه يتحرك هنا وفي الجوار وفي المجمل.
     """
     e = net.plan_input(p, x, m)
     h = np.zeros(e.shape[:3] + (p["plan_q"].shape[0],), e.dtype)
     q = net.mlp_forward(p, "habit", net.look_around(x))[0].reshape(x.shape[:3] + (4,))
-    change = np.zeros_like(q)
+    change, moving = np.zeros_like(q), np.zeros(x.shape[:3] + (1,), e.dtype)
     while True:
-        yield q, np.concatenate([h, q, change], 3)
+        lead = np.sort(q, -1)
+        around = net.gather(moving).reshape(x.shape[:3] + (5,))
+        whole = np.broadcast_to(moving.mean((1, 2), keepdims=True), moving.shape)
+        yield q, np.concatenate([h, q, change, lead[..., 3:] - lead[..., :3], around, whole], 3)
+        last = h
         h, _ = net.think(p, e, h)
+        moving = np.sqrt(((h - last) ** 2).mean(3, keepdims=True))
         new = net.values(p, h)
         q, change = new, new - q
 
 
 def confidence(p: net.Params, inner: np.ndarray) -> np.ndarray:
-    """ما ولّدته thoughts (..., خلايا المخطِّط + 8) ← احتمال أن الاختيار صائب."""
+    """ما ولّدته thoughts (..., خلايا المخطِّط + SIGNALS) ← احتمال أن الاختيار صائب."""
     return net.sigmoid(net.mlp_forward(p, "meta", inner)[0][..., 0])
 
 

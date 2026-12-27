@@ -38,7 +38,8 @@ jobs:
       - run: python train.py experience
       - run: python train.py motivation
       - run: python train.py defence
-      - run: cat weights/results.md >> "$GITHUB_STEP_SUMMARY"
+      - run: python train_awareness.py
+      - run: cat weights/results.md weights/awareness.md >> "$GITHUB_STEP_SUMMARY"
       # بعد التدريب، لأن اختبارات السلوك تفحص الأوزان الجديدة. الفاشل منها يمنع الحفظ.
       - run: python -m pytest -q
       - name: Commit weights

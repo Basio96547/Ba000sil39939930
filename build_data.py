@@ -22,28 +22,31 @@ from pathlib import Path
 
 import numpy as np
 
+from hippocampus import AROUND, CITY, DECISION, LIFE, PARTS
 from nafs import EMOTIONS
 
 DATA = Path(__file__).parent / "data"
 RULE_ROWS = 4000
 
 
-def write(axis: str, source: str, x_names, y_names, x, y, group, **extra: np.ndarray) -> None:
+def pack(axis: str, source: str, x_names, y_names, x, y, group) -> dict[str, np.ndarray]:
     x, y = np.asarray(x, np.float32), np.asarray(y, np.float32)
     assert x.shape == (len(group), len(x_names)) and y.shape == (len(group), len(y_names)), axis
     assert np.isfinite(x).all() and np.isfinite(y).all(), axis
-    DATA.mkdir(exist_ok=True)
-    np.savez_compressed(
-        DATA / f"{axis}.npz",
-        x=x,
-        y=y,
-        group=np.asarray(group, np.int32),
-        x_names=np.array(x_names),
-        y_names=np.array(y_names),
-        source=np.array(source),
-        **extra,
-    )
     print(f"{axis:12} {x.shape[0]:5} صف  {source}")
+    return {
+        "x": x,
+        "y": y,
+        "group": np.asarray(group, np.int32),
+        "x_names": np.array(x_names),
+        "y_names": np.array(y_names),
+        "source": np.array(source),
+    }
+
+
+def write(axis: str, *table, **extra: np.ndarray) -> None:
+    DATA.mkdir(exist_ok=True)
+    np.savez_compressed(DATA / f"{axis}.npz", **pack(axis, *table), **extra)
 
 
 # ————— قواعد الدراسة —————
@@ -113,6 +116,104 @@ def build_rules() -> None:
     for i, (axis, (rule, x_names, y_names)) in enumerate(RULES.items()):
         x = np.random.default_rng(i).random((RULE_ROWS, len(x_names)))
         write(axis, "قواعد الدراسة", x_names, y_names, x, np.stack(rule(*x.T), 1), np.arange(RULE_ROWS))
+
+
+# ————— عالم الحُصين —————
+#
+# لا بيانات بشر هنا لسبب لا يُحلّ بالبحث: «ماذا لو» لا يُقاس على إنسان، لأن أحدًا لم يعش السنة نفسها
+# مرتين. فالعالم مصنوع، واتجاهات علاقاته ومقاديرها كلها اختيار معلن هنا، لا نتيجة دراسة.
+
+LIVES, YEARS, CITIES = 1000, 10, 4000
+YEAR = 1 / 4  # أقصى ما تقطعه سنة واحدة من المسافة إلى الطرف
+VARY = 0.2  # اختلاف السنة عن عادة صاحبها وعن ظروف بيئته
+LUCK = 0.02  # ما لا يفسره شيء، ولا تستطيع شبكة أن تتوقعه
+
+
+def move(now, up, down):
+    """up يقرّب من 1 وdown يقرّب من 0. الناتج بين 0 و1 ما دام up وdown بينهما."""
+    return now + YEAR * (up * (1 - now) - down * now)
+
+
+def year(
+    health, money, ties, skill, content, study, work, social, care, risk, economy, support, illness
+):  # بترتيب LIFE ثم DECISION ثم AROUND
+    good = (health + money + ties) / 3
+    return (
+        move(health, care, (illness + work * (1 - care)) / 2),  # الإرهاق عمل بلا عناية
+        move(money, either(work * (skill + economy) / 2, risk * economy), risk * (1 - economy)),
+        move(ties, social * (1 + support) / 2, work * (1 - social)),
+        move(skill, study * (1 + health) / 2, (1 - study) * (1 - work)),  # ما لا يُتعلَّم ولا يُستعمل يضعف
+        move(content, good, 1 - good),
+    )
+
+
+def live(state, decision, around, luck) -> np.ndarray:
+    """سنة واحدة كما تقع فعلًا: (N, 5)."""
+    return np.clip(np.stack(year(*np.hstack([state, decision, around]).T), 1) + luck, 0, 1)
+
+
+def lives(n: int, years: int, rng: np.random.Generator) -> tuple[np.ndarray, ...]:
+    """n حياة لأشخاص لكل منهم عادات وبيئة: الحال (n, years+1, 5)، والقرارات والظروف والحظ (n, years, ·)."""
+
+    def around_a_habit(k: int) -> np.ndarray:
+        return np.clip(rng.random((n, 1, k)) + rng.normal(0, VARY, (n, years, k)), 0, 1)
+
+    states, decisions, around = (
+        [rng.random((n, len(LIFE)))],
+        *map(around_a_habit, (len(DECISION), len(AROUND))),
+    )
+    luck = rng.normal(0, LUCK, (n, years, len(LIFE)))
+    for t in range(years):
+        states.append(live(states[-1], decisions[:, t], around[:, t], luck[:, t]))
+    return np.stack(states, 1), decisions, around, luck
+
+
+def city(people, towers, parks, transit, sea, hills):  # بترتيب PARTS
+    crowd = people * (1 - (towers + transit) / 4)
+    return (
+        crowd,
+        (1 + towers) / 2 * (1 - (parks + sea) / 4),
+        either(crowd, people * (1 - transit) / 2),
+        either(sea, hills, parks) * (1 - towers / 2),  # الأبراج تحجب المنظر
+        (transit + parks) / 2 * (1 - hills / 2),
+    )
+
+
+def cities(n: int, rng: np.random.Generator, unbuilt: bool) -> tuple[np.ndarray, np.ndarray]:
+    """المدينة التي لم تُبنَ: أبراج كثيرة على البحر. كل جزء منها مألوف، واجتماعهما لم يقع في التدريب قط."""
+    parts = rng.random((8 * n, len(PARTS)))
+    both = (parts[:, PARTS.index("أبراج")] > 0.5) & (parts[:, PARTS.index("بحر")] > 0.5)
+    parts = parts[both == unbuilt][:n]
+    assert len(parts) == n
+    luck = rng.normal(0, LUCK, (n, len(CITY)))
+    return parts, np.clip(np.stack(city(*parts.T), 1) + luck, 0, 1)
+
+
+def build_hippocampus() -> None:
+    rng = np.random.default_rng(100)
+    states, decisions, around, _ = lives(LIVES, YEARS, rng)
+    x = np.concatenate([states[:, :-1], decisions, around], 2).reshape(LIVES * YEARS, -1)
+    tables = {
+        "year": (
+            f"عالم مصنوع: {LIVES} حياة في {YEARS} سنوات",
+            (*LIFE, *DECISION, *AROUND),
+            [f"{v} بعد سنة" for v in LIFE],
+            x,
+            states[:, 1:].reshape(len(x), -1),
+            np.repeat(np.arange(LIVES), YEARS),  # حياة الشخص الواحد لا تنقسم
+        ),
+        "city": (
+            f"عالم مصنوع: {CITIES} مدينة ليس فيها أبراج كثيرة على البحر",
+            PARTS,
+            CITY,
+            *cities(CITIES, rng, unbuilt=False),
+            np.arange(CITIES),
+        ),
+    }
+    np.savez_compressed(
+        DATA / "hippocampus.npz",
+        **{f"{name}_{k}": v for name, table in tables.items() for k, v in pack(name, *table).items()},
+    )
 
 
 # ————— بيانات البشر —————
@@ -359,6 +460,7 @@ def build_brain() -> None:
 
 def main() -> None:
     build_rules()
+    build_hippocampus()
     if "--human" in sys.argv[1:]:
         psych = r_datasets("psychTools")
         build_personality(psych)

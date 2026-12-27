@@ -23,7 +23,7 @@ from nafs import PARAMS, WEIGHTS, forward
 from train import held_out
 
 DATA = Path(__file__).parent / "data" / "awareness.npz"
-DEV_FROM, TEST_FROM = 1000, 1200  # الخرائط من 1200 فما فوق للاختبار النهائي وحده
+DEV_FROM, TEST_FROM = 1000, 1200  # الحيوات من 1200 فما فوق للاختبار النهائي وحده
 START, LIMIT, GAIN = 2, 64, 0.03  # خلايا البداية والحد، وأقل انخفاض في الخطأ (نسبةً) يستحق مضاعفتها
 STEPS, BATCH, LR, DECAY = 2500, 256, 3e-3, 0.03
 PRUNE = 0.4  # يُقصّ 40% من الباقي كل مرة
@@ -296,7 +296,7 @@ def measure(brain: Awareness, d: dict, test: np.ndarray, flat: dict) -> dict[str
     _, map_of = np.unique(d["group"][test], return_inverse=True)
     rng, out = np.random.default_rng(0), {}
     # إعادة سحب الخرائط لا اللحظات: لحظات الحياة الواحدة متشابهة، فليست أدلة مستقلة
-    n, unit = map_of.max() + 1, float(d["unit"])
+    n, unit, own = map_of.max() + 1, float(d["unit"]), d["own"][test]
     draws = (np.bincount(rng.integers(0, n, n), minlength=n) for _ in range(300))
     samples = [np.repeat(np.arange(len(map_of)), times[map_of]) for times in draws]
 
@@ -309,6 +309,7 @@ def measure(brain: Awareness, d: dict, test: np.ndarray, flat: dict) -> dict[str
         mine = said[r] / unit if region.kind == "value" else said[r]
         out[r] = {
             "score": score(mine, t, region.kind, unit),
+            "walks": [score(mine[own == w], t[own == w], region.kind, unit) for w in (False, True)],
             "range": spread(lambda i, m=mine, t=t, k=region.kind: score(m[i], t[i], k, unit)),
             "flat": score(flat[r][test], t, region.kind, unit),
             "chance": 1 / len(np.unique(t)) if region.kind == "class" else 1 / len(np.unique(t, axis=0)),
@@ -324,8 +325,15 @@ def measure(brain: Awareness, d: dict, test: np.ndarray, flat: dict) -> dict[str
                 "auroc_plain": auroc(said[r].max(1), hit),
                 "balanced": (sure[hit].mean() + (~sure[~hit]).mean()) / 2,
             }
+    # النائم مغمض العينين، فلا يعرف ما حوله إلا بالشم. خطؤه حينها نقص رؤية لا نقص تعلّم
+    awake = d["before"][test][:, AT["vision_mask"]].any(1)
+    t = d["t"]["surroundings"][test]
+    out["surroundings"]["awake"] = [
+        score(said["surroundings"][m], t[m], "class") for m in (awake & ~own, awake & own)
+    ]
     out["reflection"] = {
         "score": np.mean([out[r]["auroc"] for r in JUDGED]),
+        "walks": [np.mean([auroc(*(v[own == w] for v in out[r]["pair"])) for r in JUDGED]) for w in (False, True)],
         "range": spread(lambda i: np.mean([auroc(*(v[i] for v in out[r]["pair"])) for r in JUDGED])),
         "plain": np.mean([out[r]["auroc_plain"] for r in JUDGED]),
         "balanced": np.mean([out[r]["balanced"] for r in JUDGED]),
@@ -336,31 +344,34 @@ def measure(brain: Awareness, d: dict, test: np.ndarray, flat: dict) -> dict[str
 
 def report(result: dict, infos: dict, d: dict, rows: np.ndarray, test: np.ndarray) -> str:
     total = {k: sum(i[k] for i in infos.values()) for k in ("neurons", "links", "dense_links")}
-    maps = [len(np.unique(d["group"][m])) for m in (rows, test)]
+    maps = [len(np.unique(np.stack([d["group"][m], d["own"][m]]), axis=1).T) for m in (rows, test)]
     lines = [
         "# نتائج مناطق الوعي",
         "",
         f"{d['source']}.",
         f"تعلّمت من {maps[0]} خريطة، والأرقام على {maps[1]} خريطة أخرى لم ترها ({int(test.sum())} لحظة).",
         "",
-        "| المنطقة | الدقة | مجال 95% | الصدفة | كتلة بلا تنظيم | الخلايا | الاتصالات | قبل القصّ |",
-        "|---|---|---|---|---|---|---|---|",
+        "| المنطقة | الدقة | مجال 95% | يمشي بمنعكس | يمشي بمخه | الصدفة | كتلة بلا تنظيم | خلايا | وصلات | قبل القصّ |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     labels = {r: v.label for r, v in REGIONS.items()} | {"reflection": "التأمل: هل حكمي صائب؟"}
     for r, label in labels.items():
         i, v = infos[r], result[r]
         flat = f"{v['flat']:.1%}" if "flat" in v else "—"
         lines.append(
-            f"| {label} | **{v['score']:.1%}** | {v['range'][0]:.1%} – {v['range'][1]:.1%} | {v['chance']:.0%} | {flat} "
+            f"| {label} | **{v['score']:.1%}** | {v['range'][0]:.1%} – {v['range'][1]:.1%} "
+            f"| {v['walks'][0]:.1%} | {v['walks'][1]:.1%} | {v['chance']:.0%} | {flat} "
             f"| {i['neurons']} | {i['links']} | {i['dense_links']} |"
         )
     ref = result["reflection"]
     lines += [
-        f"| المجموع | | | | | {total['neurons']} | {total['links']} | {total['dense_links']} |",
+        f"| المجموع | | | | | | | {total['neurons']} | {total['links']} | {total['dense_links']} |",
         "",
         "## كيف تُحسب الدقة",
         "",
         "- المحيط والحاجة والذات والوجود: متوسط الإصابة في كل صنف، فلا يرفعها الصنف الكثير.",
+        "- المحيط أصعب على جسد يمشي بمخه، لأنه ينام أكثر، والنائم مغمض العينين. وحين تكون عيناه مفتوحتين:",
+        "  {:.1%} بالمنعكس، و{:.1%} بمخه.".format(*result["surroundings"]["awake"]),
         "- الموقع: نسبة إصابة الخلية نفسها على الخريطة.",
         f"- الوجود: هل تبلغ سلامة الجسد الصفر خلال {HORIZON} نبضة؟",
         "- التأمل (AUROC): احتمال أن يثق بحكم صائب أكثر من ثقته بحكم خاطئ.",

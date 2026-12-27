@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from language import SLOTS, VOWELS, Shape, decode, encode, recall, softmax, sounds, write
+from language import SLOTS, VOWELS, Shape, Sounds, decode, encode, recall, softmax, sounds, write
 from nafs import PARAMS, WEIGHTS, forward
 
 # ————— المعنى —————
@@ -321,6 +321,16 @@ def asked(present: np.ndarray, mood: np.ndarray, person: np.ndarray) -> np.ndarr
     return np.where(mood == PAST, person + len(PERSONS) * u, len(PERSONS) * (mood + 1) + person)
 
 
+LONG = {"a": "A", "i": "I", "u": "U"}
+
+
+def two_hamzas(word: Sounds) -> Sounds:
+    """«أَأْكُلُ» تُنطق «آكُلُ». الشبكة تقول الأولى، كما تقول «تَأْكُلُ»، وقاعدة الهمزتين تجمعهما."""
+    if len(word) > 1 and word[0][0] == "ء" and word[1] == ("ء", "0") and word[0][1] in LONG:
+        return ("ء", LONG[word[0][1]]), *word[2:]
+    return word
+
+
 # ————— الإملاء —————
 
 PRONOUN_WORDS = ("أَنَا", "أَنْتَ", "أَنْتِ", "هُوَ", "هِيَ", "نَحْنُ", "أَنْتُمْ", "هُمْ", "هُنَّ")
@@ -439,7 +449,7 @@ class Speaker:
         past, present = (encode(sounds(v))[None] for v in (verb.past, verb.present))
         want = asked(present, np.array([mood]), np.array([person]))
         letters, vowels, sure = recall(INFLECT, self.nets["inflect"], past if mood == PAST else present, want)
-        word = write(decode(letters[0], vowels[0]))
+        word = write(two_hamzas(decode(letters[0], vowels[0])))
         if word.endswith(("ُو", "َو")) and person in (_PLURAL_YOU, _PLURAL_THEY):
             word += "ا"  # ألف واو الجماعة
         if mood == PAST and person == _WE:

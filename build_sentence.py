@@ -29,6 +29,7 @@ from sentence import (
     COMPLEMENTS,
     EFFECTS,
     LINKS,
+    LONG,
     MOODS,
     PARTICLES,
     PAST,
@@ -369,6 +370,14 @@ def spoken(word: str) -> Sounds:
     return (*out[:-1], (out[-1][0], end)) if end else out
 
 
+def apart(said: Sounds, present: Sounds) -> Sounds:
+    """عكس `two_hamzas`: «آكُلُ» من «يَأْكُلُ» ← «أَأْكُلُ»، فتستوي مع أخواتها."""
+    short = {v: k for k, v in LONG.items()}.get(said[0][1])
+    if said[0][0] == "ء" and short and present[1:2] == (("ء", "0"),):
+        return ("ء", short), ("ء", "0"), *said[1:]
+    return said
+
+
 def principal(forms: dict[tuple[int, int], set[str]]) -> tuple[str, str] | None:
     """(الماضي، المضارع) مع «هو»، حين يكون لكل منهما شكل واحد."""
     he = PERSON_OF.index((3, 0, 0))
@@ -423,7 +432,8 @@ def main() -> None:
         table = np.full((len(MOODS), len(PERSON_OF), SLOTS, 2), -2, np.int8)
         for (mood, person), texts in forms.items():
             try:
-                table[mood, person] = encode(spoken(min(texts, key=lambda t: (len(t), t))))
+                said = spoken(min(texts, key=lambda t: (len(t), t)))
+                table[mood, person] = encode(said if mood == PAST else apart(said, present))
             except ValueError:
                 dropped["صيغة أطول من 6 أصوات"] += 1
         verbs.append((family(past), encode(past), encode(present), table))

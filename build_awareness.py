@@ -2,25 +2,32 @@
 
     python build_awareness.py ../zubair
 
-كل حياة على خريطة لم تتكرر. يمشي الجسد بمنعكس بسيط ومعه قدر من العشوائية، وفي لحظات متفرقة نسأل
-الأسئلة. وفي نصف هذه اللحظات تتدخل يد خارجية، فيقع فعل غير الذي أراده.
+كل حياة على خريطة لم تتكرر. في نصف الحيوات يمشي الجسد بمنعكس بسيط، وفي نصفها بمخه هو (`motor.py`)، ومع
+الاثنين قدر من العشوائية. وفي لحظات متفرقة نسأل الأسئلة. وفي نصف هذه اللحظات تتدخل يد خارجية، فيقع فعل غير
+الذي أراده.
 
-في الملف: before وafter بشكل (N, 273)، وaction (N,)، وy (N, 6) بأسماء y_names، وgroup رقم الخريطة.
+في الملف: before وafter بشكل (N, 273)، وaction (N,)، وy (N, 6) بأسماء y_names، وown هل مشى بمخه، وgroup رقم
+الحياة: لكل رقم حياتان، واحدة من كل نوع، وتبقيان معًا في التدريب أو في الاختبار.
 """
 
 from __future__ import annotations
 
 import copy
 import sys
+from collections.abc import Callable
+from functools import cache
+from itertools import product
 from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
 
 from awareness import ACTIONS, HORIZON, SENSES
+from motor import Motor
 
 DATA = Path(__file__).parent / "data"
 MAPS, TICKS = 1400, 1500
+OWN_FROM = 50_000  # أول خريطة يمشي فيها بمخه. لم تُستعمل في تعلّم الحركة ولا في امتحانها
 ASK, ASK_WEAK = 0.015, 0.045  # نسأل أكثر حين يضعف الجسد: لحظات قرب النهاية نادرة
 Y_NAMES = ("event", "east", "south", "need", "mine", "end")
 
@@ -49,14 +56,15 @@ def event_of(obs: dict) -> int:
     return next((i for i, h in enumerate(happened, 1) if h), 0)  # بترتيب awareness.EVENTS
 
 
-def life(seed: int) -> tuple[np.ndarray, ...]:
+def life(seed: int, walker: Callable[[dict], int] | None = None) -> tuple[np.ndarray, ...]:
+    """حياة واحدة. `walker` من يختار الخطوات: من الحواس إلى رقم الفعل، والأصل منعكس بسيط."""
     from zubair.tools.world_probe import make_reflex
     from zubair.world import BODY_KEYS, World, body_deviations, to_vector
     from zubair.world.senses import DRIVE_WEIGHTS
     from zubair.world.world import SHELTER
 
     rng = np.random.default_rng(10**6 + seed)
-    world, reflex = World(seed=seed), make_reflex(seed)
+    world, reflex = World(seed=seed), walker or make_reflex(seed)
     home = [int(v.min()) for v in np.nonzero(world.terrain == SHELTER)][::-1]  # (x, y)
     obs, chance = world.observe(), rng.choice([0.1, 0.3, 0.6, 1.0])
     seen, before, after, actions, ys, asked, ends = np.ones(7), [], [], [], [], [], []
@@ -100,13 +108,27 @@ def life(seed: int) -> tuple[np.ndarray, ...]:
     )
 
 
+@cache
+def own_walk() -> Callable[[dict], int]:
+    from zubair.world import to_vector
+
+    motor = Motor.load()
+    return lambda obs: int(motor.decide(to_vector(obs)[None])[0])
+
+
+def lesson(job: tuple[bool, int]) -> tuple[np.ndarray, ...]:
+    own, i = job
+    *moments, seeds = life(OWN_FROM + i, own_walk()) if own else life(i)
+    return *moments, np.full_like(seeds, i), np.full(len(seeds), own)
+
+
 def main() -> None:
     if len(sys.argv) != 2 or not (Path(sys.argv[1]) / "zubair" / "world").is_dir():
         raise SystemExit("الاستعمال: python build_awareness.py <مجلد مستودع زبير>")
     sys.path.insert(0, sys.argv[1])
     with Pool() as pool:
-        lives = pool.map(life, range(MAPS), chunksize=4)
-    before, action, after, y, group = (np.concatenate(v) for v in zip(*lives, strict=True))
+        lives = pool.map(lesson, product((False, True), range(MAPS)), chunksize=4)
+    before, action, after, y, group, own = (np.concatenate(v) for v in zip(*lives, strict=True))
     np.savez_compressed(
         DATA / "awareness.npz",
         before=before,
@@ -115,7 +137,10 @@ def main() -> None:
         y=y,
         y_names=np.array(Y_NAMES),
         group=group,
-        source=np.array(f"عالم زبير: {len(y)} لحظة من {MAPS} حياة، كل حياة على خريطة مختلفة"),
+        own=own,
+        source=np.array(
+            f"عالم زبير: {len(y)} لحظة من {2 * MAPS} حياة، كل حياة على خريطة مختلفة، ونصفها يمشي فيه بمخه"
+        ),
     )
     print(f"{len(y)} لحظة")
     for name, col in zip(Y_NAMES, y.T, strict=True):

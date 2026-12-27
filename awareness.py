@@ -71,7 +71,8 @@ def _self(before, action, after):
 
 
 def _end(before, action, after):
-    return np.hstack([after[:, AT["body"]], after[:, AT["proprio"]], after[:, AT["brightness"]]])
+    smell = _log_smell(after)[:, AT["smell"]][:, ::5]  # هنا، بلا الجهات: قرب الطعام والماء والبيت يغيّر المصير
+    return np.hstack([after[:, AT["body"]], after[:, AT["proprio"]], after[:, AT["brightness"]], smell])
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +126,10 @@ class Awareness:
     def _run(self, region: str, x: np.ndarray) -> np.ndarray:
         p = self.nets[region]
         return forward(p, scale(x, p["x_mean"], p["x_std"]))[1]
+
+    def feel(self, region: str, before: np.ndarray, action: np.ndarray, after: np.ndarray) -> np.ndarray:
+        """مخرج منطقة واحدة قبل تحويله إلى احتمالات، لمن يحتاجها وحدها (`motor.py`)."""
+        return self._run(region, REGIONS[region].wire(before, action, after))
 
     def judge(self, before: np.ndarray, action: np.ndarray, after: np.ndarray) -> dict[str, np.ndarray]:
         """حواس قبل الفعل (N, 273)، والفعل الذي أردتُه (N,)، والحواس بعده (N, 273).

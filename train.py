@@ -5,6 +5,12 @@
 
 numpy وحده، بانتشار خلفي مكتوب باليد. القياس بتحقق متقاطع من 5 طيّات: كل صف يُتنبأ به مرة
 واحدة بشبكة لم تره ولم ترَ مجموعته (الشخص أو اليوم). ثم تُدرَّب الشبكة المحفوظة على الكل.
+
+بنية كل شبكة لا تُكتب باليد، بل تُبنى أثناء التدريب كما يُبنى الدماغ:
+- النمو بحسب الحاجة: يبدأ المحور بلا خلايا (نموذج خطي)، وتُضاف له خلايا ما دامت تنفعه فعلًا.
+- التقليم: تُقطع أضعف الوصلات وتُزال الخلية التي لا تصل بين شيئين، ما دامت الدقة ثابتة.
+فيختلف عدد الخلايا والوصلات من محور إلى آخر. والقرار كله على بيانات التوقف المبكر، لا على
+الصفوف التي تُقاس بها الدقة.
 """
 
 from __future__ import annotations
@@ -19,33 +25,60 @@ from nafs import AXES, Net, forward
 
 ROOT = Path(__file__).parent
 DATA, WEIGHTS = ROOT / "data", ROOT / "weights"
-HIDDEN, BATCH, LR, FOLDS = 16, 64, 3e-3, 5
+BATCH, LR, FOLDS = 64, 3e-3, 5
 MAX_STEPS, EVAL_EVERY, PATIENCE = 6000, 50, 20
 #: تقليص الأوزان: بيانات البشر قليلة وفيها ضجيج، والقواعد كثيرة وبلا ضجيج
 DECAY_HUMAN, DECAY_RULES = 0.03, 0.0
+#: أحجام النمو، ونصيب ما يُقطع من الوصلات في كل جولة تقليم
+SIZES, CUT = (2, 4, 8, 16, 32), 0.2
+#: عُشر نقطة مئوية من R²: أقل نفع يستحق خلايا جديدة، وأكثر خسارة يُسمح بها في التقليم كله
+WORTH = 1e-3
+WIRES = ("skip", "w1", "w2")
 
 Params = dict[str, np.ndarray]
 
 
-def init(n_x: int, n_y: int, rng: np.random.Generator, dtype=np.float32) -> Params:
-    return {
-        "skip": np.zeros((n_x, n_y), dtype),
-        "w1": rng.normal(0, n_x**-0.5, (n_x, HIDDEN)).astype(dtype),
-        "b1": np.zeros(HIDDEN, dtype),
-        "w2": np.zeros((HIDDEN, n_y), dtype),  # يبدأ خطيًا، فلا ينحني إلا إذا أفاده ذلك
-        "b2": np.zeros(n_y, dtype),
+def init(n_x: int, n_y: int, rng: np.random.Generator, dtype=np.float32, cells: int = 0) -> Params:
+    line = {k: np.zeros(s, dtype) for k, s in {"skip": (n_x, n_y), "w1": (n_x, 0), "b1": 0}.items()}
+    return grow(line | {"w2": np.zeros((0, n_y), dtype), "b2": np.zeros(n_y, dtype)}, cells, rng)
+
+
+def grow(p: Params, cells: int, rng: np.random.Generator) -> Params:
+    """يضيف خلايا حتى العدد المطلوب. الجديدة بلا أثر في المخرج أولًا، فلا يضيع ما تعلّمته القديمة."""
+    n_x, n_y = p["skip"].shape
+    new, dtype = cells - len(p["b1"]), p["b1"].dtype
+    return p | {
+        "w1": np.hstack([p["w1"], rng.normal(0, n_x**-0.5, (n_x, new)).astype(dtype)]),
+        "b1": np.append(p["b1"], np.zeros(new, dtype)),
+        "w2": np.vstack([p["w2"], np.zeros((new, n_y), dtype)]),
     }
+
+
+def prune(p: Params) -> Params:
+    """يقطع أضعف الوصلات، ثم يزيل كل خلية فقدت مدخلاتها كلها أو مخرجاتها كلها."""
+    sizes = np.sort(np.concatenate([np.abs(p[k][p[k] != 0]) for k in WIRES]))
+    weakest = sizes[int(np.ceil(CUT * len(sizes))) - 1]
+    p = p | {k: np.where(np.abs(p[k]) <= weakest, 0, p[k]) for k in WIRES}
+    fed, heard = p["w1"].any(0), p["w2"].any(1)
+    # خلية بلا مدخلات تعطي رقمًا ثابتًا، فينتقل إلى الانحياز
+    p["b2"] = p["b2"] + np.tanh(p["b1"][~fed]) @ p["w2"][~fed]
+    live = fed & heard
+    return p | {"w1": p["w1"][:, live], "b1": p["b1"][live], "w2": p["w2"][live]}
+
+
+def connections(p: Params) -> int:
+    return sum(int(np.count_nonzero(p[k])) for k in WIRES)
 
 
 def loss_and_grads(p: Params, x: np.ndarray, y: np.ndarray, decay: float) -> tuple[float, Params]:
     """متوسط مربع الخطأ + تقليص الأوزان، مع تدرّج كل معامل."""
     h, out = forward(p, x)
     err = out - y  # (B, Y)
-    loss = (err**2).mean() + decay * sum((p[k] ** 2).sum() for k in ("skip", "w1", "w2"))
+    loss = (err**2).mean() + decay * sum((p[k] ** 2).sum() for k in WIRES)
     d = 2 * err / err.size
     dh = (d @ p["w2"].T) * (1 - h * h)  # (B, H)
     grads = {"skip": x.T @ d, "w1": x.T @ dh, "b1": dh.sum(0), "w2": h.T @ d, "b2": d.sum(0)}
-    for k in ("skip", "w1", "w2"):
+    for k in WIRES:
         grads[k] = grads[k] + 2 * decay * p[k]
     return float(loss), grads
 
@@ -58,8 +91,50 @@ def held_out(group: np.ndarray, share: int, rng: np.random.Generator) -> np.ndar
     return (rng.permutation(len(ids)) % share)[inverse]
 
 
+def descend(
+    p: Params, tx, ty, vx, vy, decay: float, rng, *, pruned: bool = False
+) -> tuple[Params, np.ndarray]:
+    """Adam مع توقف مبكر. يعيد أفضل الأوزان وخطأ كل صف في بيانات التوقف."""
+
+    def errors(q: Params) -> np.ndarray:
+        return ((forward(q, vx)[1] - vy) ** 2).mean(1)
+
+    # الوصلة المقطوعة لا تعود
+    keep = {k: p[k] != 0 if pruned and k in WIRES else np.True_ for k in p}
+    m, s = ({k: np.zeros_like(v) for k, v in p.items()} for _ in range(2))
+    best, best_errors, waited = p, errors(p), 0
+    for t in range(1, MAX_STEPS + 1):
+        i = rng.integers(0, len(tx), BATCH)
+        for k, g in loss_and_grads(p, tx[i], ty[i], decay)[1].items():
+            g = g * keep[k]
+            m[k] = 0.9 * m[k] + 0.1 * g
+            s[k] = 0.999 * s[k] + 0.001 * g * g
+            p = p | {k: p[k] - LR * (m[k] / (1 - 0.9**t)) / (np.sqrt(s[k] / (1 - 0.999**t)) + 1e-8)}
+        if t % EVAL_EVERY == 0:
+            now = errors(p)
+            if not np.isfinite(now).all():
+                raise FloatingPointError(f"خسارة غير منتهية عند الخطوة {t}")
+            if now.mean() < best_errors.mean():
+                best, best_errors, waited = p, now, 0
+            else:
+                waited += 1
+                if waited == PATIENCE:
+                    break
+    return best, best_errors
+
+
+def needed(before: np.ndarray, after: np.ndarray, group: np.ndarray) -> bool:
+    """هل نفعت الخلايا الجديدة؟ النفع يستحقها، ويزيد على ثلاثة أضعاف خطئه المعياري بين المجموعات.
+
+    ثلاثة لا اثنان: عدة أحجام تُجرَّب، ولكل منها أفضل لحظة توقف، فيظهر نفع كاذب أكثر من المعتاد.
+    """
+    ids = np.unique(group, return_inverse=True)[1]
+    gain = np.bincount(ids, before - after) / np.bincount(ids)
+    return gain.mean() > max(WORTH, 3 * gain.std(ddof=1) / len(gain) ** 0.5)
+
+
 def fit(x: np.ndarray, y: np.ndarray, group: np.ndarray, decay: float, rng) -> Params:
-    """Adam مع توقف مبكر على خُمس المجموعات، ويعيد الأوزان ومعايرتها."""
+    """ينمو ثم يُقلَّم، والحكم في الاثنين لخُمس المجموعات. يعيد الأوزان ومعايرتها."""
     val = held_out(group, 5, rng) == 0
     scale = {
         "x_mean": x[~val].mean(0),
@@ -68,27 +143,26 @@ def fit(x: np.ndarray, y: np.ndarray, group: np.ndarray, decay: float, rng) -> P
         "y_std": y[~val].std(0) + 1e-6,
     }
     xs, ys = (x - scale["x_mean"]) / scale["x_std"], (y - scale["y_mean"]) / scale["y_std"]
-    tx, ty = xs[~val], ys[~val]
-    p = init(x.shape[1], y.shape[1], rng)
-    m, s = ({k: np.zeros_like(v) for k, v in p.items()} for _ in range(2))
-    best, best_loss, waited = p, np.inf, 0
-    for t in range(1, MAX_STEPS + 1):
-        i = rng.integers(0, len(tx), BATCH)
-        for k, g in loss_and_grads(p, tx[i], ty[i], decay)[1].items():
-            m[k] = 0.9 * m[k] + 0.1 * g
-            s[k] = 0.999 * s[k] + 0.001 * g * g
-            p[k] = p[k] - LR * (m[k] / (1 - 0.9**t)) / (np.sqrt(s[k] / (1 - 0.999**t)) + 1e-8)
-        if t % EVAL_EVERY == 0:
-            loss = float(((forward(p, xs[val])[1] - ys[val]) ** 2).mean())
-            if not np.isfinite(loss):
-                raise FloatingPointError(f"خسارة غير منتهية عند الخطوة {t}")
-            if loss < best_loss:
-                best, best_loss, waited = dict(p), loss, 0
-            else:
-                waited += 1
-                if waited == PATIENCE:
-                    break
-    return {k: v.astype(np.float32) for k, v in (best | scale).items()}
+    data = (xs[~val], ys[~val], xs[val], ys[val], decay, rng)
+
+    p, errors = descend(init(x.shape[1], y.shape[1], rng), *data)
+    waited = 0
+    for cells in SIZES:
+        bigger, bigger_errors = descend(grow(p, cells, rng), *data)
+        if needed(errors, bigger_errors, group[val]):
+            p, errors, waited = bigger, bigger_errors, 0
+        else:  # حجم واحد لم ينفع قد يكون بداية سيئة، واثنان متتاليان اكتفاء
+            waited += 1
+            if waited == 2:
+                break
+
+    allowed = errors.mean() + WORTH
+    while connections(p) > 1:
+        smaller, errors = descend(prune(p), *data, pruned=True)
+        if errors.mean() > allowed:
+            break
+        p = smaller
+    return {k: v.astype(np.float32) for k, v in (p | scale).items()}
 
 
 def r2(y: np.ndarray, guess: np.ndarray) -> np.ndarray:
@@ -145,6 +219,18 @@ def train_axis(axis: str) -> None:
     print(f"{axis}: " + "، ".join(f"{k} {v.mean():.1%}" for k, v in scores.items()), flush=True)
 
 
+def structure(built: dict[str, tuple[int, int, int, int, float]]) -> list[str]:
+    all_cells = sum(row[0] for row in built.values())
+    lines = []
+    for axis, (cells, wires, n_x, n_y, score) in built.items():
+        possible = n_x * n_y + cells * (n_x + n_y)
+        lines.append(
+            f"| `{axis}` | {cells} | {cells / max(all_cells, 1):.0%} | {wires} | {wires / possible:.0%} "
+            f"| {100 * score / wires:.1f} |"
+        )
+    return [*lines, f"| المجموع | {all_cells} | | {sum(row[1] for row in built.values())} | | |"]
+
+
 def report() -> str:
     """يُبنى من الأوزان المحفوظة، فيبقى كاملًا ولو دُرّب محور واحد."""
     lines = [
@@ -158,11 +244,12 @@ def report() -> str:
         "| المحور | تعلّم من | متوسط الناس | فرد بعينه | خط الأساس: نموذج خطي للفرد |",
         "|---|---|---|---|---|",
     ]
-    details = []
+    details, built = [], {}
     for axis in AXES:
         with np.load(WEIGHTS / f"{axis}.npz", allow_pickle=False) as f:
             average, single, line = (f[f"r2_{k}"] for k in ("average", "single", "line"))
             names, source = f["y_names"], str(f["source"])
+            built[axis] = (len(f["b1"]), connections(f), f["w1"].shape[0], len(names), single.mean())
         cells = " | ".join(f"{v.mean():.1%}" for v in (average, single, line))
         lines.append(f"| `{axis}` | {source} | {cells} |")
         each = "، ".join(f"{n} {a:.0%} ({s:.0%})" for n, a, s in zip(names, average, single, strict=True))
@@ -170,6 +257,15 @@ def report() -> str:
     lines += [
         "",
         "نسب محاور القواعد تقيس إتقان الشبكة للقاعدة، ولا تقول شيئًا عن دقتها على البشر.",
+        "",
+        "## البنية",
+        "",
+        "لم تُكتب باليد. كل محور بدأ بلا خلايا ونما ما دام النمو ينفعه، ثم قُطعت وصلاته الزائدة.",
+        "الكثافة: الوصلات الباقية من كل الممكن بين خلاياه. الكفاءة: نقاط دقة الفرد لكل وصلة.",
+        "",
+        "| المحور | خلايا | نصيبه من الخلايا | وصلات | الكثافة | الكفاءة |",
+        "|---|---|---|---|---|---|",
+        *structure(built),
         "",
         "## كل مخرج: متوسط الناس (فرد بعينه)",
         "",

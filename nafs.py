@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -57,6 +58,12 @@ class Net:
 
     def __call__(self, *values: float) -> np.ndarray:
         return self.predict(np.array([values]))[0]
+
+
+@lru_cache(maxsize=4)
+def load_nets(folder: Path) -> dict[str, Net]:
+    """الشبكات تُقرأ ولا تُعدَّل، فيتشاركها كل من حُمّل من المجلد نفسه."""
+    return {axis: Net.load(folder / f"{axis}.npz") for axis in AXES}
 
 
 def forward(p: dict[str, np.ndarray], x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -124,7 +131,7 @@ class Nafs:
 
     def __post_init__(self) -> None:
         _check_unit(self.person, skip=TRAITS)
-        self.nets = {a: Net.load(self.folder / f"{a}.npz") for a in AXES}
+        self.nets = load_nets(self.folder)
         # المعتاد عند هذا الشخص في كل شعور
         self.baseline = self.nets["personality"](*(getattr(self.person, t) for t in TRAITS))
         self.state = self.baseline.copy()

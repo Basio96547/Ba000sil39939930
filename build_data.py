@@ -141,9 +141,9 @@ def r_datasets(package: str):
     outer = zipfile.ZipFile(io.BytesIO(blob))
     inner = next(n for n in outer.namelist() if n.startswith("pkg-"))
     raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(outer.read(inner))).read()
-    tar = tarfile.open(fileobj=io.BytesIO(raw))
     base = f"lib/R/library/{package}/data/Rdata"
-    rdb, rdx = (tar.extractfile(f"{base}.{ext}").read() for ext in ("rdb", "rdx"))
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        rdb, rdx = (tar.extractfile(f"{base}.{ext}").read() for ext in ("rdb", "rdx"))
 
     def parse(b: bytes):
         return rdata.conversion.convert(rdata.parser.parse_data(b))

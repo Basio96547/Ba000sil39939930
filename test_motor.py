@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,8 @@ from train_awareness import _turns, load
 ZUBAIR = Path(__file__).parent.parent / "zubair"
 #: فوق هذا الحجم (بملايين العمليات) يقارب زمنُ الضرب على CPU كلفةَ الإرسال إلى مسرّع، وهي 1–4 ملّي ثانية في قياس زبير
 ADRENO_FROM = 50
+#: بصمة الوعي الذي تعوّدت عليه الحركة ومساحة العمل. تتغير بعد `train_motor.py adapt` وامتحانهما، لا قبلهما
+ADAPTED_TO = "1dbc5d61c91b37de36b6c36b54a0135a71c3226c650a815848b06c5b4eeed19a"
 needs_zubair = pytest.mark.skipif(
     not (ZUBAIR / "zubair" / "world").is_dir(), reason="يحتاج مستودع زبير بجوار هذا المستودع"
 )
@@ -24,6 +27,11 @@ def motor():
 @pytest.fixture(scope="module")
 def senses():
     return load()["before"][:200].astype(np.float32)
+
+
+def test_awareness_is_the_one_the_body_adapted_to():
+    found = hashlib.sha256((tm.WEIGHTS / "awareness.npz").read_bytes()).hexdigest()
+    assert found == ADAPTED_TO, "تغيّر الوعي: شغّل train_motor.py adapt وامتحن الجسد، ثم حدّث البصمة"
 
 
 def check_gradients(p, loss, grads):

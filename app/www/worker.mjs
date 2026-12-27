@@ -95,7 +95,7 @@ life.App(${JSON.stringify(LIFE)}, tell)`);
   const trouble = app.trouble;
   if (trouble && kept) await store("readwrite", s => s.put(kept, "broken"));  // لا يُمحى ما لم يُقرأ
   prints.sort((a, b) => a.path.localeCompare(b.path));
-  tell("ready", { frame: ask("run"), prints, commit: list.commit, lab: list.lab, woke: Boolean(kept) && !trouble, trouble });
+  tell("ready", { frame: ask("run"), prints, commits: list.commits, lab: list.lab, woke: Boolean(kept) && !trouble, trouble });
 }
 
 /** دماغ زبير يستيقظ بعد أن يبدأ هذا يعيش، فلا يؤخر أول نبضة. */

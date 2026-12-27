@@ -27,7 +27,7 @@ import train_voice as tv
 import workspace as ws
 from awareness import NEEDS
 from motor import KINDS
-from sentence import Meaning, Thing, Verb
+from sentence import Meaning, Quality, Thing, Verb
 from voice import ME, SEEN, THINGS, VERBS, Said
 
 _WEB = Path(import_module("zubair.web").__file__).parent
@@ -101,7 +101,7 @@ class Body:
         near = int(np.abs(step).sum(1).argmin())
         (dx, dy), far = step[near], int(np.abs(step[near]).sum())
         if far <= 1:
-            m = Meaning(known, when="هُنَا")
+            m = Meaning(known, Quality("قَرِيب"))
         else:
             side = ("شَرْق" if dx > 0 else "غَرْب") if abs(dx) >= abs(dy) else ("جَنُوب" if dy > 0 else "شَمَال")
             m = Meaning(known, place=("في", Thing(side, known=True)))

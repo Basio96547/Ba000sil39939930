@@ -134,9 +134,9 @@ def check(lab: dict) -> None:
         raise SystemExit(f"حياة التطبيق تختلف عن حياة الامتحان: {lab['d']} و{d[0]}")
 
 
-def commit() -> str:
+def commit(repo: Path) -> str:
     def git(*words: str) -> str:
-        return subprocess.run(["git", *words], cwd=REPO, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *words], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
     return git("rev-parse", "--short=10", "HEAD") + (" وبعده تعديل" if git("status", "--porcelain", "*.npz") else "")
 
@@ -168,7 +168,12 @@ def page(zubair: Path, cdn: bool) -> Path:
     (www / "brain" / "code.json").write_text(json.dumps(code, ensure_ascii=False), encoding="utf-8")
     if cdn:
         shutil.rmtree(core)
-    about = {"pyodide": CDN if cdn else "pyodide/", "packages": wanted[1:], "commit": commit(), "lab": lab}
+    about = {
+        "pyodide": CDN if cdn else "pyodide/",
+        "packages": wanted[1:],
+        "commits": [commit(REPO), commit(zubair)],
+        "lab": lab,
+    }
     (www / "brain" / "files.json").write_text(
         json.dumps(about | {"files": listed}, ensure_ascii=False), encoding="utf-8"
     )

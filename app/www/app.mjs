@@ -450,9 +450,9 @@ const news = {
     show(d.frame);
     if (d.trouble) { $("saved").textContent = `لم أستطع إيقاظ حياته المحفوظة، فبدأ حياة جديدة. القديمة محفوظة جانبًا. السبب: ${d.trouble}`; $("saved").className = "bad"; }
     else if (d.woke) $("saved").textContent = "استيقظ بما تعلّمه من قبل، ويكمل من حيث توقف.";
-    const same = d.prints.filter(p => p.same).length;
-    $("printsNote").textContent = `${same} من ${d.prints.length} ملف أوزان يطابق المستودع العام عند الالتزام ${d.commit}. حُسبت البصمة الآن من الملفات التي قرأها المخ.`;
-    $("printsNote").className = same === d.prints.length ? "good" : "bad";
+    const his = p => p.path.startsWith("zubair/"), sameOf = all => `${all.filter(p => p.same).length} من ${all.length}`;
+    $("printsNote").textContent = `المخ: ${sameOf(d.prints.filter(p => !his(p)))} ملف أوزان كما هو في المستودع العام عند الالتزام ${d.commits[0]}. ودماغ زبير: ${sameOf(d.prints.filter(his))} كما هو في مستودعه الخاص عند ${d.commits[1]}. حُسبت البصمة الآن من الملفات التي قرأها.`;
+    $("printsNote").className = d.prints.every(p => p.same) ? "good" : "bad";
     fill($("prints"), [table(["الملف", "SHA-256", ""], d.prints.map(p => [ltr(p.path), ltr(p.print.slice(0, 16)), p.same ? "مطابق" : "مختلف"]))]);
     $("seed").value = newMap();
     guess();

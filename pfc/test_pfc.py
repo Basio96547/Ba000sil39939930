@@ -137,25 +137,44 @@ def test_removing_a_silent_neuron_changes_nothing(region):
 
 def test_deciding_live_equals_the_exam_shortcut():
     """الامتحان يحسب كل الخانات دفعة واحدة، فيجب أن يطابق decide خانةً خانة."""
+    from pfc import exam
     from pfc.cortex import Prefrontal
 
-    rng = np.random.default_rng(7)
-    p, w = net.init(rng), world.make(30, rng)
-    p["meta_b2"][:] = 2.8  # ثقة أولية قرب الحد، فيتوقف بعضهم مبكرًا
-    p["meta_w2"] *= 20
-    heard, cell = world.cues(w.goal, 6, rng), np.array([np.flatnonzero(v[:49])[0] for v in w.valid])
-    both, alone = Prefrontal(p), []
-    for t in range(6):
-        both.hear(heard[:, t])
-    together = both.decide(w.grid, np.zeros(30), cell)
-    for i in range(30):
-        c = Prefrontal(p)
-        for t in range(6):
-            c.hear(heard[i : i + 1, t])
-        alone.append(c.decide(w.grid[i : i + 1], np.zeros(1), cell[i : i + 1]))
-    assert len(set(together.thoughts)) > 1
-    np.testing.assert_array_equal(together.thoughts, [d.thoughts[0] for d in alone])
-    np.testing.assert_allclose(together.values, [d.values[0] for d in alone], atol=1e-4)
+    rng, row = np.random.default_rng(7), np.arange(30)
+    w, c = world.make(30, rng), Prefrontal.load()
+    for cue in world.cues(w.goal, 6, rng).transpose(1, 0, 2):
+        c.hear(cue)
+    q, sure, stop = exam.everywhere(c, w)
+    for key in (0, 1):
+        state = np.where(w.valid.reshape(30, 2, 49)[:, key], rng.random((30, 49)), -1).argmax(1) + 49 * key
+        d = c.decide(w.grid, np.full(30, key), state % 49)
+        k = stop[row, state]
+        assert len(set(k)) > 3
+        np.testing.assert_array_equal(d.thoughts, k)
+        np.testing.assert_allclose(d.values, q[k, row, state], atol=1e-4)
+        np.testing.assert_allclose(d.confidence, sure[k, row, state], atol=1e-4)
+
+
+def test_trained_brain_walks_past_the_sweet_to_the_goal():
+    """ممر فيه المفتاح ثم الصندوق المطلوب، والإغراء ملاصق للبداية من الجهة الأخرى."""
+    from pfc.cortex import Prefrontal
+
+    grid = np.zeros((1, 7, 7, world.FEATURES), np.float32)
+    grid[0, :, :, world.WALL] = 1
+    grid[0, 3, :, world.WALL] = 0
+    for col, thing in ((0, world.CANDY), (3, world.KEY), (5, world.BOX + 2)):
+        grid[0, 3, col, thing] = 1
+    right, left, start = 3, 2, np.array([22])  # الخانة (3, 1)
+
+    def first_step(goal: int) -> int:
+        c = Prefrontal.load()
+        c.hear(np.eye(net.CUE)[[goal]] + np.eye(net.CUE)[[world.GOALS]])
+        for other in (0, 1, 0, 1, 1, 0):  # ألوان عابرة ليست له
+            c.hear(np.eye(net.CUE)[[other]])
+        return int(c.decide(grid, np.zeros(1), start).action[0])
+
+    assert first_step(2) == right  # يترك الإغراء لأن الهدف خلف المفتاح
+    assert first_step(0) == left  # الصندوق 0 غير موجود، فالإغراء هو الأفضل فعلًا
 
 
 def test_new_neurons_are_born_silent():

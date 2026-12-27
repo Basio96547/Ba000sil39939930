@@ -5,8 +5,9 @@
     c.hear(cue)                          # في كل لحظة، والهدف يُقال مرة واحدة
     d = c.decide(grid, has_key, cell)    # الفعل، والثقة، وعدد خطوات التفكير
 
-كل شيء دفعات: الصف الواحد عالم واحد. والاختيار دائمًا هو الفعل الأعلى قيمة في تقديرها. ولا توقّف
-مكتوب سوى قاعدة واحدة: يكفي التفكير حين تبلغ ثقتها `ENOUGH`، وأول اختيار تفحصه هو اندفاعها.
+كل شيء دفعات: الصف الواحد عالم واحد. والاختيار دائمًا هو الفعل الأعلى قيمة في تقديرها. والقاعدة
+المكتوبة الوحيدة: يكفي التفكير حين تبلغ ثقتها `ENOUGH` في أمرين معًا، أن اختيارها صائب وأن تقديرها
+للعواقب استقر. وأول ما تفحصه هو اندفاعها.
 """
 
 from __future__ import annotations
@@ -48,14 +49,14 @@ def thoughts(p: net.Params, x: np.ndarray, m: np.ndarray) -> Iterator[tuple[np.n
 
 
 def confidence(p: net.Params, inner: np.ndarray) -> np.ndarray:
-    """ما ولّدته thoughts (..., خلايا المخطِّط + SIGNALS) ← احتمال أن الاختيار صائب."""
-    return net.sigmoid(net.mlp_forward(p, "meta", inner)[0][..., 0])
+    """ما ولّدته thoughts (..., خلايا المخطِّط + SIGNALS) ← (..., 2): الاختيار صائب، والتقدير استقر."""
+    return net.sigmoid(net.mlp_forward(p, "meta", inner)[0])
 
 
 @dataclass(frozen=True, slots=True)
 class Decision:
     action: np.ndarray  # (N,) 0 أعلى، 1 أسفل، 2 يسار، 3 يمين
-    confidence: np.ndarray  # (N,)
+    confidence: np.ndarray  # (N,) احتمال أن الاختيار صائب
     thoughts: np.ndarray  # (N,) 0 = تصرّف باندفاعه
     values: np.ndarray  # (N, 4) العائد المتوقع لكل فعل
 
@@ -94,8 +95,8 @@ class Prefrontal:
             open_ = used < 0
             now = confidence(self.p, inner.reshape(n, -1, inner.shape[-1])[rows, cell])
             values[open_] = q.reshape(n, -1, 4)[rows, cell][open_]
-            sure[open_] = now[open_]
-            used[open_ & ((now >= ENOUGH) | (k == PATIENCE))] = k
+            sure[open_] = now[open_, 0]
+            used[open_ & ((now.min(1) >= ENOUGH) | (k == PATIENCE))] = k
             if (used >= 0).all():
                 return Decision(values.argmax(1), sure, used, values)
         raise AssertionError("لا يُبلغ")

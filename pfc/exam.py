@@ -90,6 +90,20 @@ def journeys(c: Prefrontal, w: world.Worlds, start: np.ndarray, rng, forget: boo
     return result
 
 
+def everywhere(c: Prefrontal, w: world.Worlds) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """يقرر من كل خانة دفعة واحدة ← (القيم بعد كل خطوة تفكير، ثقته بعد كل خطوة، متى توقف)."""
+    n, q, sure = len(w.goal), [], []
+    for k, (now, inner) in enumerate(thoughts(c.p, w.seen(), np.repeat(c.memory, 2, 0))):
+        q.append(now.reshape(n, -1, 4))
+        sure.append(confidence(c.p, inner).reshape(n, -1, 2))
+        if k == PATIENCE:
+            break
+    q, sure = np.stack(q), np.stack(sure)  # (K+1, N, S, 4) و(K+1, N, S, 2)
+    enough = sure.min(-1) >= ENOUGH
+    enough[-1] = True
+    return q, sure[..., 0], enough.argmax(0)
+
+
 def sit(seed: int, params=None) -> dict[str, np.ndarray]:
     """امتحان واحد ← السليم والمصاب لكل وظيفة، ومعهما وصف التفكير."""
     c = Prefrontal(params) if params else Prefrontal.load()
@@ -102,16 +116,7 @@ def sit(seed: int, params=None) -> dict[str, np.ndarray]:
     heard = world.cues(w.goal, 20, rng)
     for t in range(heard.shape[1]):
         c.hear(heard[:, t])
-    q, sure = [], []
-    for k, (now, inner) in enumerate(thoughts(c.p, w.seen(), np.repeat(c.memory, 2, 0))):
-        q.append(now.reshape(n, -1, 4))
-        sure.append(confidence(c.p, inner).reshape(n, -1))
-        if k == PATIENCE:
-            break
-    q, sure = np.stack(q), np.stack(sure)  # (K+1, N, S, 4) و(K+1, N, S)
-    enough = sure >= ENOUGH
-    enough[-1] = True
-    stop = enough.argmax(0)  # أول لحظة كفاها التفكير
+    q, sure, stop = everywhere(c, w)
     final = np.take_along_axis(q, stop[None, ..., None], 0)[0]
     right_at = lambda v: best - np.take_along_axis(truth, v.argmax(-1)[..., None], -1)[..., 0] <= MARGIN
     right, impulse, brief = right_at(final), right_at(q[0]), right_at(q[1])
@@ -171,7 +176,7 @@ def sit(seed: int, params=None) -> dict[str, np.ndarray]:
             ]
         ),
         "impulse": np.array([resist(final), accept(final), resist(q[0]), accept(q[0])]),
-        "all": np.array([right[ok].mean(), impulse[ok].mean()]),
+        "all": np.array([right[ok].mean(), impulse[ok].mean(), stop[ok].mean(), right_at(q[-1])[ok].mean()]),
         "depth": np.array([[stop[ok & b].mean(), right[ok & b].mean(), impulse[ok & b].mean()] for b in bins]),
         "said": np.array(
             [[sure_then[s].sum(), right_then[s].sum(), s.sum()] for s in bands(sure_then)]
@@ -197,11 +202,12 @@ def report(rows: list[dict[str, np.ndarray]]) -> str:
     ]
     for (name, what, cut), a, b, c in zip(NAMES, mean["whole"], low, mean["lesion"], strict=True):
         lines.append(f"| {name} | {what} | **{pct(a)}** | {pct(b)} | {pct(c)} | {cut} |")
-    a, b = mean["all"]
+    a, b, steps, longest = mean["all"]
     r1, r2, r3, r4 = mean["impulse"]
     lines += [
         "",
         f"كل المواقف معًا: يصيب في {pct(a)}، واندفاعه وحده في {pct(b)}.",
+        f"ويكتفي بـ{steps:.1f} خطوة تفكير في المتوسط. ولو أُجبر على {PATIENCE} خطوة دائمًا لأصاب في {pct(longest)}.",
         f"الإغراء الملاصق: يرفضه حين يضرّ في {pct(r1)} ويقبله حين يكون الأفضل في {pct(r2)}. "
         f"والاندفاع وحده {pct(r3)} و{pct(r4)}.",
         "",

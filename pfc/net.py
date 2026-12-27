@@ -3,7 +3,7 @@
 - mem: ذاكرة عاملة (GRU) تحفظ التعليمة بعد اختفائها.
 - plan: المخطِّط. طبقة واحدة تعيد نفسها، وكل إعادة «خطوة تفكير» تنقل الخبر خانةً واحدة.
 - habit: المسار الاندفاعي. نظرة واحدة إلى ما حوله، ولا يعرف الهدف.
-- meta: شبكة ثانية لا ترى العالم، بل نشاط المخطِّط وحده، وتقدّر: هل اختياري الآن صائب؟
+- meta: شبكة ثانية لا ترى العالم، بل نشاط المخطِّط وحده، وتقدّر: هل اختياري صائب؟ وهل استقر تقديري؟
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def init(rng: np.random.Generator, dtype=np.float32) -> Params:
         "plan_q": w(PLAN, 4, 0.1),
         "plan_qb": np.zeros(4, dtype),
         **init_mlp("habit", FEATURES * (2 * VIEW + 1) ** 2, HABIT, 4, rng, dtype),
-        **init_mlp("meta", PLAN + SIGNALS, META, 1, rng, dtype),
+        **init_mlp("meta", PLAN + SIGNALS, META, 2, rng, dtype),
     }
 
 

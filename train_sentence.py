@@ -269,19 +269,35 @@ def parts_of(meaning: np.ndarray) -> tuple:
     """المكوّنات الحاضرة في المعنى، بلا تفاصيلها: ما يكفي جدولًا يحفظ أشيع ترتيب لكل حالة."""
     m = {k: int(meaning[i]) for k, i in C.items()}
     present = tuple(m[k] > 0 for k in ("whom_kind", "place_kind", "when", "negative"))
-    return (m["who_kind"] == 1, m["what"] == 1, m["what"] > 0, *present, m["tense"])
+    joined = m["inside"], m["clause"] > 0, m["side"]
+    return (m["who_kind"] == 1, m["what"] == 1, m["what"] > 0, *present, m["tense"], *joined)
 
 
 def paths(d: Rows) -> list[list[int]]:
     return [row[row >= 0].tolist() for row in d["order"]]
 
 
-def habit(meanings: np.ndarray, orders: list[list[int]]) -> dict[tuple, tuple[int, ...]]:
-    """خط الأساس: جدول بلا تعلّم، يعيد أكثر ترتيب تكرر مع المكوّنات نفسها."""
-    seen: dict[tuple, Counter] = defaultdict(Counter)
-    for m, path in zip(meanings, orders, strict=True):
-        seen[parts_of(m)][tuple(path)] += 1
-    return {k: c.most_common(1)[0][0] for k, c in seen.items()}
+class Habit:
+    """خط الأساس: جدول بلا تعلّم، يعيد أكثر ترتيب تكرر مع المكوّنات نفسها.
+
+    وإن لم يرَ مكوّنات الجملة المركّبة، يعود إلى أشيع ترتيب بلا نوع رابطها، حتى لا يُظلم في المقارنة.
+    """
+
+    def __init__(self, meanings: np.ndarray, orders: list[list[int]]) -> None:
+        seen: dict[tuple, Counter] = defaultdict(Counter)
+        for m, path in zip(meanings, orders, strict=True):
+            for key in self._keys(m):
+                seen[key][tuple(path)] += 1
+        self.best = {k: c.most_common(1)[0][0] for k, c in seen.items()}
+
+    @staticmethod
+    def _keys(m: np.ndarray) -> tuple[tuple, ...]:
+        *alone, inside, clause, side = parts_of(m)
+        pieces = clause, side > 0  # ما يلزم أن يُقال
+        return parts_of(m), (*alone, inside, *pieces), (*alone, *pieces)
+
+    def get(self, m: np.ndarray) -> tuple[int, ...] | None:
+        return next((self.best[k] for k in self._keys(m) if k in self.best), None)
 
 
 def grade(meanings, truth, said, table, human) -> dict[str, float]:
@@ -291,8 +307,13 @@ def grade(meanings, truth, said, table, human) -> dict[str, float]:
         "words": np.mean([sorted(s) == sorted(t) for _, t, s in pairs]),
         "human": np.mean([tuple(s) in human[parts_of(m)] for m, _, s in pairs]),
         "exact": np.mean([s == t for _, t, s in pairs]),
-        "table": np.mean([table.get(parts_of(m)) == tuple(t) for m, t, _ in pairs]),
+        "table": np.mean([table.get(m) == tuple(t) for m, t, _ in pairs]),
     }
+
+
+def joined(meanings: np.ndarray) -> np.ndarray:
+    """أيّها جملة مركّبة، أو جزء من جملة مركّبة؟"""
+    return (meanings[:, [C["inside"], C["clause"], C["side"]]] > 0).any(1)
 
 
 def interval(gain: np.ndarray, group: np.ndarray, times: int = 10_000) -> tuple[float, float]:
@@ -325,18 +346,23 @@ def measure(d: Rows, done: dict) -> tuple[dict[str, float], dict[str, float]]:
         for i, g in zip(np.flatnonzero(out), guesses, strict=True):
             said[i], alone[i] = g
         rest = np.flatnonzero(~out)
-        table = habit(d["meaning"][rest], [truth[i] for i in rest])
+        table = Habit(d["meaning"][rest], [truth[i] for i in rest])
         for i in np.flatnonzero(out):
-            table_hits[i] = table.get(parts_of(d["meaning"][i])) == tuple(truth[i])
+            table_hits[i] = table.get(d["meaning"][i]) == tuple(truth[i])
     human, every = orders_heard((d["meaning"], truth)), range(len(truth))
-    scores = grade(d["meaning"], truth, [said[i] for i in every], {}, human)
+    none = Habit([], [])
+    scores = grade(d["meaning"], truth, [said[i] for i in every], none, human)
     scores["table"] = table_hits.mean()
     exact = np.array([said[i] == truth[i] for i in every])
     scores["gain_low"], scores["gain_high"] = interval(exact.astype(float) - table_hits, d["group"])
     was = [i for i in every if T["كان"] in truth[i]]
-    of_was = grade(d["meaning"][was], [truth[i] for i in was], [said[i] for i in was], {}, human)
+    of_was = grade(d["meaning"][was], [truth[i] for i in was], [said[i] for i in was], none, human)
     scores |= {f"was_{k}": of_was[k] for k in ("words", "exact")} | {"was_table": table_hits[was].mean()}
-    scores["unguarded"] = grade(d["meaning"], truth, [alone[i] for i in every], {}, human)["words"]
+    long = np.flatnonzero(joined(d["meaning"]))
+    of_long = grade(d["meaning"][long], [truth[i] for i in long], [said[i] for i in long], none, human)
+    scores |= {f"long_{k}": of_long[k] for k in ("words", "human", "exact")}
+    scores["long_table"] = table_hits[long].mean()
+    scores["unguarded"] = grade(d["meaning"], truth, [alone[i] for i in every], none, human)["words"]
     scores["mood"] = np.concatenate([done["mood", k][1] for k in range(FOLDS)]).mean()
     hits = [np.all([done[a, k][1] for a in AGREE], 0) for k in range(FOLDS)]
     scores["agree"] = np.concatenate(hits).mean()
@@ -359,6 +385,7 @@ def gap(mean: float, low: float, high: float) -> str:
 def report(d: Rows, s: dict[str, float], by_mood: dict[str, float], sizes: dict[str, dict[str, int]]) -> str:
     pct = lambda v: f"{100 * v:.1f}%"
     n, forms, was = len(d["meaning"]), d["form"], int((d["order"] == T["كان"]).any(1).sum())
+    long = int(joined(d["meaning"]).sum())
     lines = [
         "# نتائج الجملة",
         "",
@@ -374,6 +401,9 @@ def report(d: Rows, s: dict[str, float], by_mood: dict[str, float], sizes: dict[
         f"| الفرق عن الجدول بالنقاط، ومجاله 95% | {gap(s['exact'] - s['table'], s['gain_low'], s['gain_high'])} | {n} |",
         f"| جمل «كان» وحدها: المعنى كاملًا بأدواته | {pct(s['was_words'])} | {was} |",
         f"| جمل «كان» وحدها: ترتيب الكاتب نفسه، والجدول {pct(s['was_table'])} | {pct(s['was_exact'])} | {was} |",
+        f"| الجمل المركّبة وأجزاؤها: المعنى كاملًا بأدواته | {pct(s['long_words'])} | {long} |",
+        f"| الجمل المركّبة وأجزاؤها: ترتيب يقوله بشر | {pct(s['long_human'])} | {long} |",
+        f"| الجمل المركّبة وأجزاؤها: ترتيب الكاتب نفسه، والجدول {pct(s['long_table'])} | {pct(s['long_exact'])} | {long} |",
         f"| هل اختارت صيغة الفعل الصحيحة؟ | **{pct(s['mood'])}** | {(forms[:, 2] >= 0).sum()} |",
         f"| هل وافق الفعل أو الصفة صاحبه؟ | **{pct(s['agree'])}** | {(forms[:, 3] >= 0).sum() + len(d['phrase'])} |",
         f"| هل صرّفت الفعل صوتًا صوتًا بلا خطأ؟ | **{pct(s['inflect'])}** | {(~given(verb_rows(d))).sum()} |",
@@ -395,6 +425,8 @@ def report(d: Rows, s: dict[str, float], by_mood: dict[str, float], sizes: dict[
 
 #: شروط النجاح، كُتبت قبل أول تشغيل للامتحان. وفوقها: الترتيب التام أفضل من الجدول
 CLAIMS = {"words": 0.9, "human": 0.9, "mood": 0.9, "agree": 0.9, "verb": 0.85}
+#: وللجمل المركّبة وحدها، كُتبت بعد قياسها على PUD وقبل أول امتحان لها هنا
+LONG_CLAIMS = {"words": 0.9, "human": 0.85}
 
 
 def exam(path: Path) -> str:
@@ -408,10 +440,10 @@ def exam(path: Path) -> str:
     meanings, truth = [c[0] for c in found], [c[1] for c in found]
     said = [arrange(speaker.nets["order"], m)[0] for m in meanings]
     human = orders_heard((d["meaning"], paths(d)), (meanings, truth))
-    table = habit(d["meaning"], paths(d))
+    table = Habit(d["meaning"], paths(d))
     s = grade(meanings, truth, said, table, human)
     rows = zip(meanings, truth, said, strict=True)
-    gain = np.array([(g == t) - (table.get(parts_of(m)) == tuple(t)) for m, t, g in rows], float)
+    gain = np.array([(g == t) - (table.get(m) == tuple(t)) for m, t, g in rows], float)
 
     hits: dict[str, list[bool]] = {"mood": [], "agree": [], "verb": []}
     for m, order, forms, words in found:
@@ -440,6 +472,11 @@ def exam(path: Path) -> str:
     of_was = grade(*([seq[i] for i in was] for seq in (meanings, truth, said)), table, human)
     lines.append(
         f"جمل «كان» وحدها، {len(was)}: المعنى {of_was['words']:.1%}، والترتيب {of_was['exact']:.1%}، والجدول {of_was['table']:.1%}"
+    )
+    long = np.flatnonzero(joined(np.array(meanings)))
+    of_long = grade(*([seq[i] for i in long] for seq in (meanings, truth, said)), table, human)
+    lines.append(
+        f"المركّبة وأجزاؤها، {len(long)}: المعنى {of_long['words']:.1%}، وترتيب بشر {of_long['human']:.1%}، والترتيب {of_long['exact']:.1%}، والجدول {of_long['table']:.1%}"
     )
     titles = {"mood": "صيغة الفعل", "agree": "الموافقة", "verb": "الفعل مكتوبًا كما كتبه الكاتب"}
     return "\n".join(lines + [f"{titles[k]}: {np.mean(v):.1%} من {len(v)}" for k, v in hits.items()])

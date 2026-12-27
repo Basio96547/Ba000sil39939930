@@ -47,14 +47,18 @@ THINGS = {
 }
 VOCABULARY = (*THINGS, *VERBS)
 ME = Pronoun("أنا")
-SURE = 0.6  # دون هذه الثقة لا يسمّي الشيء
+CLEAR = 1.0  # أقل ارتباط (لوغاريتم نسبة الاحتمال) يُعتمد عليه. دونه لا يسمّي الشيء
 
 
 def scene(senses: np.ndarray, action: np.ndarray) -> np.ndarray:
     """ما يحسّه لحظة سماع كلمة: (N, 273) والفعل (N,) ← (N, SENSED) بين 0 و1. الأقرب إلى الجسد أوضح."""
     n = len(senses)
     near = np.exp(-np.hypot(*np.mgrid[-2:3, -2:3]) / 1.0).reshape(-1)
-    seen = (senses[:, AT["vision"]].reshape(n, 8, 25) * near).max(2)
+    vision = senses[:, AT["vision"]].reshape(n, 8, 25).copy()
+    # في الظلام تظهر الثمرة باللونين معًا، أي أن لونها لا يُرى
+    dim = (vision[:, ws.RED] > 0) & (vision[:, ws.PURPLE] > 0)
+    vision[:, [ws.RED, ws.PURPLE]] *= ~dim[:, None]
+    seen = (vision * near).max(2)
     return np.hstack([seen, np.eye(len(KINDS), dtype=np.float32)[KIND_OF[action]]]).astype(np.float32)
 
 
@@ -74,9 +78,13 @@ class Words:
         return e / e.sum(1, keepdims=True)
 
     def name(self, sensed: int) -> str | None:
-        """الكلمة التي يسمّي بها شيئًا وحده، أو None إن لم يتعلم له اسمًا."""
-        p = self.guess(np.eye(len(SENSED), dtype=np.float32)[[sensed]])[0]
-        return VOCABULARY[int(p.argmax())] if p.max() >= SURE else None
+        """الكلمة التي يسمّي بها شيئًا، أو None إن لم يتعلم له اسمًا.
+
+        لا تُقبل إلا إن كانت أقرب كلمة إليه، وكان هو أقرب شيء إليها: كما يفترض الطفل أن لكل شيء اسمه.
+        """
+        word = int(self.w[sensed].argmax())
+        mine = self.w[:, word].argmax() == sensed and self.w[sensed, word] >= CLEAR
+        return VOCABULARY[word] if mine else None
 
     def means(self, word: str) -> int:
         """ما الذي تعنيه كلمة يسمعها؟ رقمه في SENSED."""
@@ -126,9 +134,9 @@ class Voice:
         self.lived.append((self.mind.now, *event))
         return event
 
-    def intend(self) -> Said | None:
-        """الفائز في مساحة العمل إن كان مكانًا: إلى أين سأذهب؟"""
-        goal = self.mind.goal[self.body]
+    def intend(self, goal: np.ndarray | None = None) -> Said | None:
+        """الفائز في مساحة العمل إن كان مكانًا: إلى أين سأذهب؟ و`goal` يبدّله، للامتحان وحده."""
+        goal = self.mind.goal[self.body] if goal is None else goal
         if (goal == NOWHERE).all():
             return None
         x, y = goal + ws.REACH

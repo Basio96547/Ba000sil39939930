@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 import train_motor as tm
+import workspace as ws
 from awareness import ACTIONS
 from mind import Mind
 from motor import KIND_OF, KINDS
@@ -28,8 +29,10 @@ from voice import SEEN, SENSED, THINGS, VOCABULARY, Voice, Words, scene
 SAYS = dict(zip(SEEN, THINGS, strict=True)) | {
     "راحة": "جَلَسَ", "مشي": "ذَهَبَ", "أكل": "أَكَلَ", "شرب": "شَرِبَ", "نوم": "نَامَ", "لمس": "لَمَسَ"
 }  # fmt: skip
-SCHOOL, EXAM = range(90_000, 90_032), range(91_000, 91_048)
-TICKS, TALK, STRAY = 1500, 0.1, 0.2
+INTENT, BLIND = "مستقبل", "مستقبل بلا مساحة عمل"
+SOON = 60  # نبضات: ما لم يبلغه خلالها يُعدّ خبرًا لم يصدق
+SCHOOL, EXAM = range(90_000, 90_064), range(92_000, 92_048)
+TICKS, TALK, STRAY = 1500, 0.2, 0.2
 
 
 def listen(maps) -> tuple[np.ndarray, np.ndarray]:
@@ -48,11 +51,11 @@ def listen(maps) -> tuple[np.ndarray, np.ndarray]:
         for b in np.flatnonzero(rng.random(len(maps)) < TALK):
             if worlds[b].collapsed:
                 continue
-            about = [SEEN[i] for i in np.flatnonzero(near[b, : len(SEEN)] > 0)]
-            # نصف الكلام عن الفعل ونصفه عن الأشياء، ومن خمس كلمات واحدة شاردة
+            clear = near[b, : len(SEEN)]
+            # نصف الكلام عن الفعل ونصفه عن الأشياء، والأقرب إلى الجسد يُذكر أكثر. ومن خمس كلمات واحدة شاردة
             word = SAYS[KINDS[KIND_OF[act[b]]]]
-            if about and rng.random() < 0.5:
-                word = SAYS[about[rng.integers(len(about))]]
+            if clear.any() and rng.random() < 0.5:
+                word = SAYS[SEEN[rng.choice(len(SEEN), p=clear / clear.sum())]]
             if rng.random() < STRAY:
                 word = VOCABULARY[rng.integers(len(VOCABULARY))]
             felt.append(near[b])
@@ -72,12 +75,12 @@ def grads(
     return float(loss), x.T @ d / len(x) + 2 * decay * w, d.mean(0)
 
 
-def study(x: np.ndarray, y: np.ndarray, steps: int = 4000, rate: float = 1.0, decay: float = 1e-4) -> Words:
-    w, b = np.zeros((len(SENSED), len(VOCABULARY))), np.zeros(len(VOCABULARY))
+def study(x: np.ndarray, y: np.ndarray, steps: int = 6000, rate: float = 2.0, decay: float = 1e-5) -> Words:
+    w, b = np.zeros((len(SENSED), len(VOCABULARY)), np.float32), np.zeros(len(VOCABULARY), np.float32)
     for _ in range(steps):
         _, gw, gb = grads(w, b, x, y, decay)
         w, b = w - rate * gw, b - rate * gb
-    return Words(w.astype(np.float32), b.astype(np.float32))
+    return Words(w, b)
 
 
 def speak(job: tuple) -> list[tuple]:
@@ -96,7 +99,13 @@ def speak(job: tuple) -> list[tuple]:
             if goal != last_goal:
                 said = voice.intend()
                 if said:
-                    waiting.append((t, goal, said))
+                    waiting.append((t, goal, said, INTENT))
+                    # وفي اللحظة نفسها: لو لم يصله الفائز، فسمّى مكانًا يتذكره بالحظ
+                    known = np.argwhere(mind.places.what[0][..., ws.WORTH_RECALL].any(-1))[:, ::-1] - ws.REACH
+                    luck = known[rng.integers(len(known))]
+                    said = voice.intend(luck)
+                    if said:
+                        waiting.append((t, tuple(luck), said, BLIND))
                 last_goal = goal
             if rng.random() < tm.SLIP:
                 act = int(rng.integers(len(ACTIONS)))
@@ -119,10 +128,10 @@ def speak(job: tuple) -> list[tuple]:
             home = [int(v.min()) for v in np.nonzero(world.terrain == 4)][::-1]
             here = np.array(world.pos) - home
             for item in list(waiting):
-                since, cell, said = item
+                since, cell, said, kind = item
                 near = np.abs(here - cell).sum() <= 1
-                if near or t - since > 60:
-                    out.append(("مستقبل", said.sentence.text, near and _there(world, cell, home, said)))
+                if near or t - since > SOON:
+                    out.append((kind, said.sentence.text, near and _there(world, cell, home, said)))
                     waiting.remove(item)
     return out
 
@@ -159,9 +168,33 @@ def main() -> None:
         print(len(y), "كلمة سمعها", names)
         tm.save(WEIGHTS / "voice.npz", w=words.w, b=words.b)
         said = sum(pool.map(speak, [(EXAM[i::12], words) for i in range(12)], 1), [])
-    for tense in ("مستقبل", "حاضر", "ماضٍ"):
-        mine = [s for s in said if s[0] == tense]
-        print(tense, len(mine), np.mean([s[2] for s in mine]) if mine else None, sorted({s[1] for s in mine})[:8])
+    text = report(len(y), words, said)
+    (WEIGHTS / "voice.md").write_text(text, encoding="utf-8")
+    print(text)
+
+
+def report(heard: int, words: Words, said: list[tuple]) -> str:
+    names = [(s, words.name(i), SAYS[s.removeprefix("فعل: ")]) for i, s in enumerate(SENSED)]
+    right = sum(got == want for _, got, want in names)
+    lines = [
+        "# ماذا يقول الجسد عن نفسه؟",
+        "",
+        f"سمع {heard} كلمة، وواحدة من كل خمس لا علاقة لها بما حوله. تعلّم {right} اسمًا صحيحًا من {len(names)}:",
+        "",
+        *(f"- {s}: {got or 'لم يتعلم له اسمًا'}{'' if got in (None, want) else ' (خطأ)'}" for s, got, want in names),
+        "",
+        f"ثم عاش على {len(EXAM)} خريطة جديدة وتكلم. الصدق يُحسب من العالم، لا من مخه: هل وقع ما قاله؟ وللمستقبل: هل بلغ",
+        f"المكان خلال {SOON} نبضة، وكان فيه ما سمّاه؟",
+        "",
+        "| عمّ يتكلم | الجمل | الصادق | مثال |",
+        "|---|---|---|---|",
+    ]
+    for kind in (INTENT, BLIND, "حاضر", "ماضٍ"):
+        mine = [s for s in said if s[0] == kind]
+        texts, count = np.unique([s[1] for s in mine], return_counts=True)
+        shown = "، ".join(f"{texts[i]} ({count[i]})" for i in np.argsort(-count)[:4])
+        lines.append(f"| {kind} | {len(mine)} | **{np.mean([s[2] for s in mine]):.1%}** | {shown} |")
+    return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":

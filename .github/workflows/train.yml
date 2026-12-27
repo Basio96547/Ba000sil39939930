@@ -38,6 +38,7 @@ jobs:
       - run: python train.py experience
       - run: python train.py motivation
       - run: python train.py defence
+      - run: python train.py brain
       - run: cat weights/results.md >> "$GITHUB_STEP_SUMMARY"
       # بعد التدريب، لأن اختبارات السلوك تفحص الأوزان الجديدة. الفاشل منها يمنع الحفظ.
       - run: python -m pytest -q

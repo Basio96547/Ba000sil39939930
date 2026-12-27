@@ -3,8 +3,8 @@
     python train.py               كل المحاور، واحدًا واحدًا
     python train.py personality   محور واحد
 
-numpy وحده، بانتشار خلفي مكتوب باليد. القياس بتحقق متقاطع من 5 طيّات: كل صف يُتنبأ به مرة
-واحدة بشبكة لم تره ولم ترَ مجموعته (الشخص أو اليوم). ثم تُدرَّب الشبكة المحفوظة على الكل.
+numpy وحده، بانتشار خلفي مكتوب باليد. القياس بتحقق متقاطع من 5 طيّات (وفي brain بعدد دراسات الحيوان): كل صف يُتنبأ به مرة
+واحدة بشبكة لم تره ولم ترَ مجموعته (الشخص أو اليوم أو الدراسة). ثم تُدرَّب الشبكة المحفوظة على الكل.
 
 بنية كل شبكة لا تُكتب باليد، بل تُبنى أثناء التدريب كما يُبنى الدماغ:
 - النمو بحسب الحاجة: يبدأ المحور بلا خلايا (نموذج خطي)، وتُضاف له خلايا ما دامت تنفعه فعلًا.
@@ -182,6 +182,13 @@ def average_r2(y: np.ndarray, guess: np.ndarray, bins: int = 10) -> np.ndarray:
     return np.array(out)
 
 
+def confusion(y: np.ndarray, guess: np.ndarray) -> np.ndarray:
+    """(K, K): الصف هو المركز الصحيح، والعمود ما قالته الشبكة."""
+    out = np.zeros((y.shape[1],) * 2, np.int32)
+    np.add.at(out, (y.argmax(1), guess.argmax(1)), 1)
+    return out
+
+
 def linear(x: np.ndarray, y: np.ndarray, new: np.ndarray) -> np.ndarray:
     def add_one(a: np.ndarray) -> np.ndarray:
         return np.column_stack([a, np.ones(len(a))])
@@ -196,9 +203,14 @@ def train_axis(axis: str) -> None:
     decay = DECAY_RULES if axis in RULES else DECAY_HUMAN
     rng = np.random.default_rng(0)
 
-    fold = held_out(group, FOLDS, rng)
+    if "animal" in d:  # دراسات الحيوان قليلة، فتُخفى واحدة كاملة كل مرة، ومعها نصيبها من البشر
+        folds, fold = len(np.unique(group[d["animal"]])), np.zeros(len(x), int)
+        for part in (d["animal"], ~d["animal"]):
+            fold[part] = held_out(group[part], folds, rng)
+    else:
+        folds, fold = FOLDS, held_out(group, FOLDS, rng)
     net_guess, line_guess = np.zeros_like(y), np.zeros_like(y)
-    for k in range(FOLDS):
+    for k in range(folds):
         out = fold == k
         net = Net(fit(x[~out], y[~out], group[~out], decay, rng) | meta)
         net_guess[out] = net.predict(x[out])
@@ -209,14 +221,22 @@ def train_axis(axis: str) -> None:
         "single": r2(y, net_guess),
         "line": r2(y, line_guess),
     }
+    hits = {}
+    if "animal" in d:  # الهدف مركز واحد من عدة، فيُحسب الصواب والخطأ لكل نوع وحده
+        hits = {
+            k: confusion(y[i], net_guess[i]) for k, i in (("human", ~d["animal"]), ("animal", d["animal"]))
+        }
     WEIGHTS.mkdir(exist_ok=True)
     np.savez_compressed(
         WEIGHTS / f"{axis}.npz",
         **fit(x, y, group, decay, rng),
         **meta,
         **{f"r2_{k}": v.astype(np.float32) for k, v in scores.items()},
+        **{f"hits_{k}": v for k, v in hits.items()},
     )
-    print(f"{axis}: " + "، ".join(f"{k} {v.mean():.1%}" for k, v in scores.items()), flush=True)
+    shown = [f"{k} {v.mean():.1%}" for k, v in scores.items()]
+    shown += [f"إصابة {k} {np.trace(v) / v.sum():.1%}" for k, v in hits.items()]
+    print(f"{axis}: " + "، ".join(shown), flush=True)
 
 
 def structure(built: dict[str, tuple[int, int, int, int, float]]) -> list[str]:
@@ -229,6 +249,31 @@ def structure(built: dict[str, tuple[int, int, int, int, float]]) -> list[str]:
             f"| {100 * score / wires:.1f} |"
         )
     return [*lines, f"| المجموع | {all_cells} | | {sum(row[1] for row in built.values())} | | |"]
+
+
+def centres_report() -> list[str]:
+    """كم مرة أصابت شبكة brain المركز الصحيح، عند الإنسان وعند الحيوان."""
+    with np.load(WEIGHTS / "brain.npz", allow_pickle=False) as f:
+        human, animal, names = f["hits_human"], f["hits_animal"], f["y_names"]
+
+    def cell(right: int, total: int) -> str:
+        return f"{right / total:.1%} ({right} من {total})"
+
+    def common(hits: np.ndarray) -> str:
+        return f"{hits.sum(1).max() / hits.sum():.0%}"
+
+    rows = [(n, human[i, i], human[i].sum(), animal[i, i], animal[i].sum()) for i, n in enumerate(names)]
+    rows.append(("**الكل**", np.trace(human), human.sum(), np.trace(animal), animal.sum()))
+    return [
+        "## `brain`: هل عرفت الشبكة المركز الصحيح؟",
+        "",
+        "شبكة واحدة للنوعين، ولا يُقال لها أيهما أمامها. كل عينة من متبرع لم تره، أو من دراسة فئران لم ترها.",
+        f"للمقارنة: من يقول المركز الأكثر عددًا دائمًا يصيب {common(human)} عند الإنسان و{common(animal)} عند الحيوان.",
+        "",
+        "| المركز | الإنسان | الحيوان (فأر) |",
+        "|---|---|---|",
+        *(f"| {n} | {cell(a, b)} | {cell(c, d)} |" for n, a, b, c, d in rows),
+    ]
 
 
 def report() -> str:
@@ -257,6 +302,8 @@ def report() -> str:
     lines += [
         "",
         "نسب محاور القواعد تقيس إتقان الشبكة للقاعدة، ولا تقول شيئًا عن دقتها على البشر.",
+        "",
+        *centres_report(),
         "",
         "## البنية",
         "",

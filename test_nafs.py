@@ -18,7 +18,7 @@ def after(event: Event, person: Person | None = None) -> tuple[dict, np.ndarray]
 
 def test_gradients_match_finite_differences():
     rng = np.random.default_rng(0)
-    p = {k: v + rng.normal(0, 0.3, v.shape) for k, v in train.init(4, 3, rng, np.float64).items()}
+    p = {k: v + rng.normal(0, 0.3, v.shape) for k, v in train.init(4, 3, rng, np.float64, cells=6).items()}
     x, y = rng.normal(size=(7, 4)), rng.normal(size=(7, 3))
     grads, eps = train.loss_and_grads(p, x, y, 0.03)[1], 1e-5
     for name, v in p.items():
@@ -49,6 +49,33 @@ def test_fit_learns_a_curve_a_line_cannot():
     net = Net(train.fit(x[:1200], y[:1200], np.arange(1200), 0.0, rng) | names)
     assert train.r2(y[1200:], net.predict(x[1200:])).mean() > 0.95
     assert train.r2(y[1200:], train.linear(x[:1200], y[:1200], x[1200:])).mean() < 0.1
+
+
+def test_growing_and_pruning_keep_what_was_learned():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(50, 4))
+    p = {k: v + rng.normal(0, 1, v.shape) for k, v in train.init(4, 3, rng, np.float64, cells=5).items()}
+    out = train.forward(p, x)[1]
+    np.testing.assert_allclose(train.forward(train.grow(p, 9, rng), x)[1], out)
+
+    p["w1"][:, 0], p["w2"][1] = 0, 0  # خلية بلا مدخل، وخلية بلا مخرج: لا تفيدان
+    p["skip"][0, 0] = 1e-9
+    before, train.CUT = train.CUT, 1e-6  # يقطع أضعف وصلة وحدها
+    try:
+        smaller = train.prune(p)
+    finally:
+        train.CUT = before
+    assert len(smaller["b1"]) == 3 and smaller["skip"][0, 0] == 0
+    np.testing.assert_allclose(train.forward(smaller, x)[1], train.forward(p, x)[1], atol=1e-7)
+
+
+def test_cells_grow_only_where_needed():
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1, 1, (1500, 2)).astype(np.float32)
+    noise = rng.normal(0, 0.5, (1500, 1)).astype(np.float32)
+    cells = lambda y: len(train.fit(x, y, np.arange(1500), 0.0, np.random.default_rng(0))["b1"])
+    assert cells(x[:, :1] + noise) == 0, "علاقة خطية: لا تحتاج خلايا"
+    assert cells(x[:, :1] * x[:, 1:]) >= 2, "علاقة منحنية: تحتاجها"
 
 
 def test_average_r2_rewards_the_mean_not_the_individual():

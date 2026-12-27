@@ -1,0 +1,89 @@
+"""التعلّم المستمر: التدرّج، والمفاجأة، والعودة إلى الأصل."""
+
+import numpy as np
+
+import plastic as pl
+from awareness import NEEDS
+
+
+def born(rng, x=4, h=6):
+    return {
+        "skip": rng.normal(0, 0.3, (x, len(NEEDS))).astype(np.float32),
+        "w1": rng.normal(0, 0.3, (x, h)).astype(np.float32),
+        "b1": np.zeros(h, np.float32),
+        "w2": rng.normal(0, 0.3, (h, len(NEEDS))).astype(np.float32),
+        "b2": np.zeros(len(NEEDS), np.float32),
+        "x_mean": np.zeros(x, np.float32),
+        "x_std": np.ones(x, np.float32),
+    }
+
+
+def test_gradients_match_finite_differences_for_every_body():
+    rng = np.random.default_rng(0)
+    p = {k: rng.normal(0, 0.5, (2, *v.shape)) for k, v in born(rng).items() if k in pl.PARAMS}
+    x = rng.normal(size=(2, 5, 4))
+    y = pl.forward(p, x)[1] + rng.uniform(-0.9, 0.9, (2, 5, len(NEEDS)))
+    grads, _ = pl.gradients(p, x, y)
+    loss = lambda: ((pl.forward(p, x)[1] - y) ** 2).sum() / 2 / 5
+    for name, v in p.items():
+        for idx in list(np.ndindex(v.shape))[::3]:
+            old = v[idx]
+            v[idx] = old + 1e-5
+            up = loss()
+            v[idx] = old - 1e-5
+            down = loss()
+            v[idx] = old
+            assert abs((up - down) / 2e-5 - grads[name][idx]) <= 1e-6 * max(1e-3, abs(grads[name][idx]))
+
+
+def test_one_body_learning_does_not_touch_another():
+    rng = np.random.default_rng(1)
+    net, x = pl.Synapses(born(rng), 2), rng.normal(size=(2, 8, 4)).astype(np.float32)
+    y = net.say(x)
+    y[0] += 0.5  # الأول وحده خاب توقعه
+    for _ in range(50):
+        net.learn(x, y, 1e-3)
+    moved = [np.abs(net.p["skip"][b] - net.born["skip"][b]).max() for b in range(2)]
+    assert moved[0] > 0.01 and moved[1] < moved[0] / 5
+
+
+def test_cut_connections_stay_cut():
+    rng = np.random.default_rng(2)
+    p = born(rng)
+    p["skip"][0], p["w1"][1] = 0, 0
+    net = pl.Synapses(p, 1)
+    x = rng.normal(size=(1, 8, 4)).astype(np.float32)
+    for _ in range(20):
+        net.learn(x, rng.normal(size=(1, 8, len(NEEDS))).astype(np.float32), 1e-2)
+    assert not net.p["skip"][0, 0].any() and not net.p["w1"][0, 1].any()
+
+
+def test_surprising_moments_are_replayed_more():
+    """لحظة من ثلاثمئة خالفت التوقع كثيرًا. بعد مراجعة كل شيء تبقى أولويتها فوق غيرها."""
+    rng = np.random.default_rng(3)
+    net = pl.Synapses(born(rng), 1)
+    memory = pl.Memory(1, 2, 4, keep=400, ahead=3, gamma=0.9)
+    for t in range(300):
+        memory.put(np.zeros((1, 2, 4)), np.ones((1, 2), bool), np.zeros(1, np.int64))
+        memory.feel(np.full((1, len(NEEDS)), 3.0 if t == 100 else 0.0), np.zeros(1, bool))
+    for _ in range(100):
+        memory.review(net, rng, 0.0)
+    assert memory.surprise[98:101, 0].min() > 3 * np.median(memory.surprise[:290, 0])
+
+
+def test_a_new_effect_is_learned_from_a_few_experiences():
+    """فعل كان لا ينفع صار ينفع. يتعلم ذلك من تجربته، ويبقى توقعه للفعل الآخر قريبًا مما كان."""
+    rng = np.random.default_rng(4)
+    p = born(rng)
+    p["skip"][:], p["w2"][:] = 0, 0
+    net, memory = pl.Synapses(p, 1), pl.Memory(1, 2, 4, keep=1000, ahead=3, gamma=0.9)
+    p["skip"][:2] = 1e-3  # موصول لكن بلا أثر
+    net = pl.Synapses(p, 1)
+    x = np.eye(4, dtype=np.float32)[None, :2]
+    for t in range(600):
+        did = np.array([int(rng.random() < 0.1)])
+        memory.put(x, np.ones((1, 2), bool), did)
+        memory.feel(np.eye(len(NEEDS))[[0]] * (did[0] * 0.5), np.zeros(1, bool))
+        memory.review(net, rng, 3e-3)
+    said = net.say(x)[0].sum(1)
+    assert said[1] > said[0] + 0.1

@@ -5,6 +5,7 @@
     الحركة (motor)      ماذا أفعل هنا؟ وكم يريحني؟
     مساحة العمل         أي اقتراح يفوز؟
     القشرة الجبهية      كيف أبلغه؟
+    المشاعر (feelings)  هل جاء ما نلته كما توقعت؟
 
 كل شيء دفعات: الصف الواحد جسد واحد، ولكل جسد ذاكرته.
 """
@@ -18,11 +19,13 @@ import numpy as np
 
 import workspace as ws
 from awareness import softmax
+from feelings import Feelings
 from motor import Motor, options
 from nafs import PARAMS, WEIGHTS
 from pfc.cortex import Prefrontal
 
 NOWHERE = np.array([99, 99])
+GAMMA = 0.97  # كما في train_motor.py: كم يهمّ القادم
 BEAT = 4  # يبقى الفائز في مساحة العمل أربع نبضات، ثم تعود المنافسة
 
 
@@ -48,6 +51,9 @@ class Mind:
         self.here = np.zeros((bodies, 2), np.int64)
         self.habit = np.zeros(bodies, np.int64)
         self.promise = np.zeros((bodies, 7), np.float32)
+        self.feelings = Feelings(bodies)
+        self.gained = np.zeros(bodies)  # ما ناله الجسد منذ آخر منافسة
+        self.hoped = np.full(bodies, np.nan)  # ما توقعته مساحة العمل عندها. NaN: لم يتوقع شيئًا
 
     @classmethod
     def load(cls, bodies: int = 1, path: Path = WEIGHTS / "workspace.npz") -> Mind:
@@ -57,7 +63,8 @@ class Mind:
     def reborn(self, body: int) -> None:
         """جسد جديد في عالم جديد: لا يتذكر شيئًا."""
         self.places.forget(body)
-        self.goal[body], self.stale[body] = NOWHERE, False
+        self.feelings.reborn(body)
+        self.goal[body], self.stale[body], self.hoped[body] = NOWHERE, False, np.nan
 
     def sense(self, senses: np.ndarray) -> None:
         """كل نبضة: أين أنا؟ وماذا حولي؟ وماذا اعتدت أن أفعل هنا؟"""
@@ -74,7 +81,21 @@ class Mind:
         """يجمع اقتراحات الأجزاء للمنافسة."""
         still = np.zeros(len(senses), np.int64)
         end = softmax(self.motor.mind.feel("end", senses, still, senses))[:, 1]
-        return Moment(*ws.offers(self.places, senses, self.here, self.now, self.promise, end, self.goal, self.value))
+        m = Moment(*ws.offers(self.places, senses, self.here, self.now, self.promise, end, self.goal, self.value))
+        hope = self.score(m).max(1)
+        surprise = np.nan_to_num(self.gained + GAMMA**BEAT * hope - self.hoped)
+        self.feelings.beat(surprise, end, senses, senses[:, ws.SHELTER_HERE], BEAT)
+        self.gained, self.hoped = np.zeros(len(senses)), hope
+        return m
+
+    def score(self, m: Moment) -> np.ndarray:
+        """كم يريح الجسدَ أن يفوز كل اقتراح، مجموعًا على الحاجات: (N, ROWS)."""
+        return np.where(m.there, ws.worth(self.p, m.offers).sum(2), -np.inf)
+
+    def feel(self, relief: np.ndarray, ended: np.ndarray) -> None:
+        """ما ناله الجسد من فعله الأخير لكل حاجة (N, 7)، وهل أُغمي عليه (N,). يُنادى بعد كل نبضة."""
+        self.gained += GAMMA ** ((self.now - 1) % BEAT) * relief.sum(1)
+        self.hoped[ended] = np.nan
 
     def ignite(self, m: Moment, winner: np.ndarray) -> None:
         """يصل الفائز (رقم الصف) إلى القشرة الجبهية، فترسم طريقه إن كان جديدًا أو تغيّرت الخريطة."""
@@ -101,5 +122,5 @@ class Mind:
         self.sense(senses)
         if self.now % BEAT == 0:
             m = self.gather(senses)
-            self.ignite(m, ws.compete(self.p, m.offers, m.there))
+            self.ignite(m, self.score(m).argmax(1))
         return self.act()

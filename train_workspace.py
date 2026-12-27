@@ -161,7 +161,9 @@ def child(seed: int) -> tuple[float, str]:
             next_map += 1
             mind.reborn(b)
         ended = fell | (age == 0)
-        diary.feel(np.where(ended[:, None], 0, then - now) * 10, ended, t % BEAT)
+        relief = np.where(ended[:, None], 0, then - now) * 10
+        diary.feel(relief, ended, t % BEAT)
+        mind.feel(relief, ended)
         now = tm.discomfort(worlds)
         if t == 400:
             rows = diary.x[: diary.count][diary.there[: diary.count]].astype(np.float32)
@@ -188,8 +190,18 @@ def child(seed: int) -> tuple[float, str]:
 
 def live(p: Params, maps, ticks: int, decide=None, slip: float = tm.SLIP) -> tuple[np.ndarray, list]:
     """المخ كله على كل خريطة. `decide` يبدّل طريقة القرار، لقياس مخ ناقص."""
-    mind = Mind(p, len(maps))
-    return tm.live(lambda _, s: (decide or Mind.decide)(mind, s), maps, ticks, slip)
+    mind, last = Mind(p, len(maps)), None
+
+    def walk(worlds, senses):
+        nonlocal last
+        now, faints = tm.discomfort(worlds), tm.faints(worlds)
+        if last is not None:
+            fell = faints > last[1]
+            mind.feel(np.where(fell[:, None], 0, last[0] - now) * 10, fell)
+        last = now, faints
+        return (decide or Mind.decide)(mind, senses)
+
+    return tm.live(walk, maps, ticks, slip)
 
 
 # ————— الامتحان —————

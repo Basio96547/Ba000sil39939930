@@ -45,7 +45,7 @@ OFFER = {
 X_NAMES = tuple(f"{part}: {name}" for part, names in OFFER.items() for name in names)
 _ends = np.cumsum([len(v) for v in OFFER.values()])
 COL = {k: slice(int(e - len(v)), int(e)) for (k, v), e in zip(OFFER.items(), _ends, strict=True)}
-_SHELTER_HERE = AT["vision"].start + SHELTER * 25 + 12
+SHELTER_HERE = AT["vision"].start + SHELTER * 25 + 12
 
 
 class Places:
@@ -141,7 +141,7 @@ def offers(
     same = (cell[:, 1:] == last[:, None]).all(2)
     place[..., COL["فاز قبل لحظة"]] = np.stack([same, same * last_value[:, None]], 2)
     out[..., COL["الجسد"]] = senses[:, None, AT["body"]]
-    state = np.stack([senses[:, AT["brightness"].start], senses[:, _SHELTER_HERE], end], 1)
+    state = np.stack([senses[:, AT["brightness"].start], senses[:, SHELTER_HERE], end], 1)
     out[..., COL["الحال"]] = state[:, None]
     out[~there] = 0
     return out, cell, there

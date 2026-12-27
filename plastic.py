@@ -17,11 +17,10 @@ import numpy as np
 
 import workspace as ws
 from awareness import ACTIONS, NEEDS
-from mind import BEAT, Mind, Moment
+from mind import BEAT, GAMMA, Mind, Moment
 from motor import Motor
 from nafs import PARAMS
 
-GAMMA = 0.97  # كما في train_motor.py
 AHEAD = 9  # السم يظهر بعد ثماني نبضات
 KEEP, BATCH, SYNC = 4000, 32, 200
 RATE, PULL = 3e-4, 1e-3  # خطوة التعلّم، وشدّ الوزن نحو قيمته الأولى
@@ -164,8 +163,8 @@ class PlasticMind(Mind):
         self.usual, self.recent = np.ones(bodies), np.ones(bodies)  # خطأ توقعه في عمره كله، وأخيرًا
         self.slip = np.full(bodies, SLIP)
 
-    def judge(self, m: Moment) -> np.ndarray:
-        return np.where(m.there, self.ideas.say(m.offers).sum(2), -np.inf).argmax(1)
+    def score(self, m: Moment) -> np.ndarray:
+        return np.where(m.there, self.ideas.say(m.offers).sum(2), -np.inf)
 
     def decide(self, senses: np.ndarray) -> np.ndarray:
         beat = self.now % BEAT == 0
@@ -173,7 +172,7 @@ class PlasticMind(Mind):
         self.sense(senses)
         if beat:
             m = self.gather(senses)
-            won = self.judge(m)
+            won = self.score(m).argmax(1)
             self.wins.put(m.offers, m.there, won)
             self.ignite(m, won)
         act = self.act()
@@ -184,6 +183,7 @@ class PlasticMind(Mind):
 
     def feel(self, relief: np.ndarray, ended: np.ndarray) -> None:
         """ما ناله الجسد من فعله الأخير (N, 7)، وهل انقطعت حياته بإغماء. ثم يتعلم."""
+        super().feel(relief, ended)
         self.steps.feel(relief, ended)
         since = (self.now - 1) % BEAT
         self.wins.feel(relief, ended, GAMMA**since)

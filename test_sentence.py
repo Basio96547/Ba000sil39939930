@@ -251,6 +251,20 @@ def test_broca_supplies_the_word_and_the_sentence_places_it(speaker):
     assert speaker.say(Meaning(HE, Quality(word))).text == "هُوَ نَائِم"
 
 
+@pytest.mark.parametrize(
+    ("verb", "form", "person", "text"),
+    [
+        (EAT, "منصوب", "أنا", "آكُلَ"),
+        (Verb("دَعَا", "يَدْعُو"), "ماضٍ", "أنا", "دَعَوْتُ"),
+        (Verb("دَعَا", "يَدْعُو"), "ماضٍ", "هو", "دَعَا"),
+        (Verb("مَشَى", "يَمْشِي"), "ماضٍ", "هو", "مَشَى"),
+        (Verb("رَأَى", "يَرَى"), "مرفوع", "هي", "تَرَى"),
+    ],
+)
+def test_common_verbs_and_their_final_alif(speaker, verb, form, person, text):
+    assert same(speaker.inflect(verb, MOODS.index(form), PERSONS.index(person))[0], text)
+
+
 def test_spelling_joins_what_arabic_joins():
     assert join(["أَذْهَبُ", "لِ", noun(HOME)]) == "أَذْهَبُ لِلبَيْت"
     assert join(["سَ", "أَنَامُ"]) == "سَأَنَامُ"

@@ -43,7 +43,7 @@ from sentence import (
 from train import DATA, FOLDS, WEIGHTS, held_out
 
 BATCH, DECAY = 64, 3e-4
-SHARE = 2  # تتعلم التصريف من نصف الصيغ وتُمتحن بكلها: الدقة نفسها تقريبًا في نصف الوقت
+SHARE = 2  # في القياس يُتعلَّم التصريف من نصف الصيغ، لينتهي في نصف الوقت. والمحفوظ يتعلّم منها كلها
 BORN, MOST = 2, 64  # خلايا المنطقة عند ولادتها، وسقف الأمان
 NEED = 0.01  # تنمو ما دام النمو السابق خفّض الخطأ 1% على الأقل
 PRUNE, HARM = 0.3, 0.03  # يُقطع أضعف 30% من الاتصالات كل مرة، حتى يرتفع الخطأ 3%
@@ -243,7 +243,7 @@ def run(job: tuple[str, int | None]):
         out = fold_of(rows["group"]) == fold
         rows = {k: rows[k] for k in ("word", "asked", "letters", "choices", "group")}
         seen = np.flatnonzero(~out)
-        seen = rng.choice(seen, len(seen) // SHARE, replace=False)
+        seen = rng.choice(seen, len(seen) // (SHARE if fold is not None else 1), replace=False)
         p, size = tl.develop(INFLECT, tl.take(rows, seen), rng)
         if fold is None:
             return p, size

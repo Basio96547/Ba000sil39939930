@@ -1,4 +1,4 @@
-"""الجملة: معنى ← كلمات مرتّبة. ست مناطق صغيرة، أوزانها في weights/sentence.npz.
+"""الجملة: معنى ← كلام مرتّب، جملة أو جملًا متصلة. ست مناطق صغيرة، أوزانها في weights/sentence.npz.
 
     order    ما الكلمة التالية؟   تعلّمت من جمل قصيرة كتبها بشر
     mood     أي صيغة للفعل؟       ماضٍ، أو مضارع مرفوع أو منصوب أو مجزوم، بحسب ما قيل قبله
@@ -315,7 +315,9 @@ def asked(present: np.ndarray, mood: np.ndarray, person: np.ndarray) -> np.ndarr
     """المضارع مرمّزًا (N, SLOTS, 2) والصيغة والشخص ← رقم السؤال."""
     size = (present[:, :, 1] >= 0).sum(1)
     stem = present[np.arange(len(present)), np.maximum(size - 2, 0), 1]
-    u = np.isin(stem, [VOWELS.index("u"), VOWELS.index("U")])
+    end = present[np.arange(len(present)), size - 1, 1]
+    # «يَدْعُو» واوه في آخره، ومنها دَعَوْتُ لا «دَعَيْتُ»
+    u = np.isin(stem, [VOWELS.index("u"), VOWELS.index("U")]) | (end == VOWELS.index("U"))
     return np.where(mood == PAST, person + len(PERSONS) * u, len(PERSONS) * (mood + 1) + person)
 
 
@@ -442,8 +444,10 @@ class Speaker:
             word += "ا"  # ألف واو الجماعة
         if mood == PAST and person == _WE:
             word = re.sub("ى$", "ا", word)  # شَرِبْنَا
-        if mood == PAST and word.endswith("ى") and verb.past.endswith("ا"):
-            word = word[:-1] + "ا"  # دَعَا
+        elif (given := verb.past if mood == PAST else verb.present)[-1] in "اى":
+            word = re.sub(
+                "\u064e[اى]$", "\u064e" + given[-1], word
+            )  # دَعَا ومَشَى ويَرَى: الصوت واحد والكتابة اثنتان
         return word, float(sure[0])
 
     def form(self, meaning: np.ndarray, path: Sequence[int], token: int) -> tuple[int, int, float]:

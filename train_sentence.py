@@ -43,7 +43,8 @@ from sentence import (
 from train import DATA, FOLDS, WEIGHTS, held_out
 
 BATCH, DECAY = 64, 3e-4
-SHARE = 2  # في القياس يُتعلَّم التصريف من نصف الصيغ، لينتهي في نصف الوقت. والمحفوظ يتعلّم منها كلها
+#: التصريف أطول المناطق تدريبًا وأكثرها أمثلة. يُقاس بطيّتين من خمس، ومن نصف الصيغ، والمحفوظ يتعلّم منها كلها
+SHARE, INFLECT_FOLDS = 2, 2
 BORN, MOST = 2, 64  # خلايا المنطقة عند ولادتها، وسقف الأمان
 NEED = 0.01  # تنمو ما دام النمو السابق خفّض الخطأ 1% على الأقل
 PRUNE, HARM = 0.3, 0.03  # يُقطع أضعف 30% من الاتصالات كل مرة، حتى يرتفع الخطأ 3%
@@ -243,8 +244,11 @@ def run(job: tuple[str, int | None]):
         out = fold_of(rows["group"]) == fold
         rows = {k: rows[k] for k in ("word", "asked", "letters", "choices", "group")}
         seen = np.flatnonzero(~out)
-        seen = rng.choice(seen, len(seen) // (SHARE if fold is not None else 1), replace=False)
-        p, size = tl.develop(INFLECT, tl.take(rows, seen), rng)
+        if fold is not None:
+            seen = rng.choice(seen, len(seen) // SHARE, replace=False)
+        # المحفوظ يرى ضعف الصيغ، فيثبت بنصف الدورات: عدد الخطوات نفسه
+        settle = tl.SETTLE_EPOCHS // (1 if fold is not None else SHARE)
+        p, size = tl.develop(INFLECT, tl.take(rows, seen), rng, settle)
         if fold is None:
             return p, size
         letters, vowels, _ = recall(INFLECT, p, rows["word"][out], rows["asked"][out])
@@ -369,12 +373,13 @@ def measure(d: Rows, done: dict) -> tuple[dict[str, float], dict[str, float]]:
 
     rows = verb_rows(d)
     right = np.zeros(len(rows["word"]), bool)
-    for k in range(FOLDS):
+    asked_for = np.zeros(len(right), bool)
+    for k in range(INFLECT_FOLDS):
         out, hits = done["inflect", k]
-        right[out] = hits
-    he = given(rows)
-    scores["inflect"] = right[~he].mean()
-    by_mood = {name: right[~he & (rows["mood"] == i)].mean() for i, name in enumerate(MOODS)}
+        right[out], asked_for[out] = hits, True
+    asked_for &= ~given(rows)
+    scores["inflect"], scores["inflect_count"] = right[asked_for].mean(), asked_for.sum()
+    by_mood = {name: right[asked_for & (rows["mood"] == i)].mean() for i, name in enumerate(MOODS)}
     return {k: float(v) for k, v in scores.items()}, by_mood
 
 
@@ -406,7 +411,7 @@ def report(d: Rows, s: dict[str, float], by_mood: dict[str, float], sizes: dict[
         f"| الجمل المركّبة وأجزاؤها: ترتيب الكاتب نفسه، والجدول {pct(s['long_table'])} | {pct(s['long_exact'])} | {long} |",
         f"| هل اختارت صيغة الفعل الصحيحة؟ | **{pct(s['mood'])}** | {(forms[:, 2] >= 0).sum()} |",
         f"| هل وافق الفعل أو الصفة صاحبه؟ | **{pct(s['agree'])}** | {(forms[:, 3] >= 0).sum() + len(d['phrase'])} |",
-        f"| هل صرّفت الفعل صوتًا صوتًا بلا خطأ؟ | **{pct(s['inflect'])}** | {(~given(verb_rows(d))).sum()} |",
+        f"| هل صرّفت الفعل صوتًا صوتًا بلا خطأ؟ | **{pct(s['inflect'])}** | {s['inflect_count']:.0f} |",
         "",
         "المطابقة التامة لها سقف: الكاتب يقدّم المكان أو الفاعل حين يريد، ولا شيء في المعنى يقول ذلك.",
         "",
@@ -494,7 +499,8 @@ def main() -> None:
     if len(sys.argv) > 1:
         raise SystemExit("الاستعمال: python train_sentence.py [--exam ملف.conllu]")
     d = load()
-    jobs = [(a, k) for a in AREAS for k in (None, *range(FOLDS))]
+    folds = {a: INFLECT_FOLDS if a == "inflect" else FOLDS for a in AREAS}
+    jobs = [(a, k) for a in AREAS for k in (None, *range(folds[a]))]
     with ProcessPoolExecutor() as pool:
         done = dict(zip(jobs, pool.map(run, jobs), strict=True))
     scores, by_mood = measure(d, done)

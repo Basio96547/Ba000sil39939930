@@ -141,9 +141,9 @@ def r_datasets(package: str):
     outer = zipfile.ZipFile(io.BytesIO(blob))
     inner = next(n for n in outer.namelist() if n.startswith("pkg-"))
     raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(outer.read(inner))).read()
-    tar = tarfile.open(fileobj=io.BytesIO(raw))
     base = f"lib/R/library/{package}/data/Rdata"
-    rdb, rdx = (tar.extractfile(f"{base}.{ext}").read() for ext in ("rdb", "rdx"))
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        rdb, rdx = (tar.extractfile(f"{base}.{ext}").read() for ext in ("rdb", "rdx"))
 
     def parse(b: bytes):
         return rdata.conversion.convert(rdata.parser.parse_data(b))
@@ -164,17 +164,37 @@ def zscore(a: np.ndarray) -> np.ndarray:
     return (a - a.mean(axis=0)) / a.std(axis=0)
 
 
+#: أسئلة SPI التي تصف المعتاد في كل شعور. «-» سؤال معكوس. بترتيب EMOTIONS.
+SPI_USUAL = (
+    ("q_2765", "q_820", "q_1371"),  # راضٍ عن حياتي، مرتاح مع نفسي، أحب الحياة
+    ("q_578", "q_811"),  # لا أحب نفسي، أشعر بانعدام القيمة أو الأمل
+    ("q_1505", "q_808"),  # أفزع بسهولة، أخشى الأسوأ
+    ("q_952", "q_1357", "-q_1683", "-q_1585", "-q_176"),  # أغضب بسهولة، أفقد أعصابي
+    ("q_4252", "q_1989", "q_4249"),  # كثير القلق، أقلق من الأشياء، عصبي
+)
+#: العصابية هنا من أسئلة تقلّب الانفعال وحدها. مقياسها الكامل يحوي أسئلة القلق والغضب أعلاه، ولو
+#: دخلت في الجهتين لتنبأ السؤال بنفسه وارتفع R² كذبًا.
+SPI_NEUROTICISM = ("q_979", "q_793", "-q_797", "-q_1840", "-q_174")
+
+
 def build_personality(psych) -> None:
-    d = psych("epi.bfi")
-    x = zscore(d[["bfopen", "bfcon", "bfext", "bfagree", "bfneur"]].to_numpy(float))
-    y = zscore(d[["traitanx", "stateanx", "bdi"]].to_numpy(float))
+    d = psych("spi")
+    keys = {str(k): [str(q) for q in np.asarray(v).ravel()] for k, v in psych("spi.keys").items()}
+
+    def scale(items) -> np.ndarray:
+        # الإجابات من 1 إلى 6، فمعكوس q هو 7 - q
+        return np.mean([7 - d[q[1:]] if q[0] == "-" else d[q] for q in items], axis=0)
+
+    traits = (keys["Open"], keys["Consc"], keys["Extra"], keys["Agree"], SPI_NEUROTICISM)
+    asked = {q.lstrip("-") for t in traits for q in t}
+    assert not asked & {q.lstrip("-") for u in SPI_USUAL for q in u}, "سؤال في المدخل والهدف معًا"
     write(
         "personality",
-        "بشر: psychTools epi.bfi، 231 شخصًا",
+        f"بشر: psychTools spi، {len(d)} شخص",
         ("انفتاح", "يقظة الضمير", "انبساط", "طيبة", "عصابية"),
-        ("قلق معتاد", "قلق راهن", "مزاج منخفض"),
-        x,
-        y,
+        [f"المعتاد: {e}" for e in EMOTIONS],
+        zscore(np.column_stack([scale(t) for t in traits])),
+        zscore(np.column_stack([scale(u) for u in SPI_USUAL])),
         np.arange(len(d)),
     )
 

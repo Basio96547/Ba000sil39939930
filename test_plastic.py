@@ -42,7 +42,7 @@ def test_one_body_learning_does_not_touch_another():
     y = net.say(x)
     y[0] += 0.5  # الأول وحده خاب توقعه
     for _ in range(50):
-        net.learn(x, y, 1e-3)
+        net.learn(x, y, np.full(2, 1e-3))
     moved = [np.abs(net.p["skip"][b] - net.born["skip"][b]).max() for b in range(2)]
     assert moved[0] > 0.01 and moved[1] < moved[0] / 5
 
@@ -54,7 +54,7 @@ def test_cut_connections_stay_cut():
     net = pl.Synapses(p, 1)
     x = rng.normal(size=(1, 8, 4)).astype(np.float32)
     for _ in range(20):
-        net.learn(x, rng.normal(size=(1, 8, len(NEEDS))).astype(np.float32), 1e-2)
+        net.learn(x, rng.normal(size=(1, 8, len(NEEDS))).astype(np.float32), np.full(1, 1e-2))
     assert not net.p["skip"][0, 0].any() and not net.p["w1"][0, 1].any()
 
 
@@ -67,7 +67,7 @@ def test_surprising_moments_are_replayed_more():
         memory.put(np.zeros((1, 2, 4)), np.ones((1, 2), bool), np.zeros(1, np.int64))
         memory.feel(np.full((1, len(NEEDS)), 3.0 if t == 100 else 0.0), np.zeros(1, bool))
     for _ in range(100):
-        memory.review(net, rng, 0.0)
+        memory.review(net, rng, np.zeros(1))
     assert memory.surprise[98:101, 0].min() > 3 * np.median(memory.surprise[:290, 0])
 
 
@@ -80,10 +80,10 @@ def test_a_new_effect_is_learned_from_a_few_experiences():
     p["skip"][:2] = 1e-3  # موصول لكن بلا أثر
     net = pl.Synapses(p, 1)
     x = np.eye(4, dtype=np.float32)[None, :2]
-    for t in range(600):
+    for _ in range(600):
         did = np.array([int(rng.random() < 0.1)])
         memory.put(x, np.ones((1, 2), bool), did)
         memory.feel(np.eye(len(NEEDS))[[0]] * (did[0] * 0.5), np.zeros(1, bool))
-        memory.review(net, rng, 3e-3)
+        memory.review(net, rng, np.full(1, 3e-3))
     said = net.say(x)[0].sum(1)
     assert said[1] > said[0] + 0.1

@@ -6,7 +6,8 @@
 
 - **يعيد ما فاجأه**: يتذكر اللحظات الأخيرة، ويعيد منها أكثرَ ما خالف توقعه.
 - **يعود إلى ما وُلد به**: كل وزن يُشدّ قليلًا نحو قيمته الأولى، فلا يُمحى القديم بتجربة قصيرة.
-- **يجرّب حين يخيب توقعه**: كلما زاد خطأ توقعه عن المعتاد زادت أفعاله العشوائية، وتعود قليلة حين يصيب.
+- **يتعلم بقدر ما يخيب توقعه**: المفاجأة نفسها التي تصل المشاعر تفتح التعلّم. ما دامت كالمعتاد فالأوزان ثابتة، وإذا
+  زادت على ثلاثة أضعاف المعتاد في عمره تغيّرت، ثم تثبت من جديد حين يعود توقعه صائبًا.
 
 والاتصالات المقطوعة في التقليم لا تعود. كل شيء دفعات: لكل جسد أوزانه.
 """
@@ -23,8 +24,9 @@ from nafs import PARAMS
 
 AHEAD = 9  # السم يظهر بعد ثماني نبضات
 KEEP, BATCH, SYNC = 4000, 32, 200
-RATE, PULL = 3e-4, 1e-3  # خطوة التعلّم، وشدّ الوزن نحو قيمته الأولى
-SLIP, MOST_SLIP = 0.03, 0.3  # أقل العشوائية وأكثرها
+RATE, HOME = 1e-3, 3.0  # خطوة التعلّم، وكم يُشدّ الوزن نحو قيمته الأولى
+SLIP = 0.03  # خطوة عشوائية من كل 33، كما في train_motor.py: منها يجرّب ما لم يعتده
+LATELY, LIFELONG = 50, 5000  # منافسات: المفاجأة «أخيرًا»، والمعتادة في عمره
 WIRES = ("skip", "w1", "w2")
 
 Params = dict[str, np.ndarray]
@@ -68,7 +70,8 @@ class Synapses:
         """x (N, K, X) بلا معايرة ← (N, K, 7)."""
         return forward(self.slow if slow else self.p, (x - self.mean) / self.std)[1]
 
-    def learn(self, x: np.ndarray, y: np.ndarray, rate: float) -> np.ndarray:
+    def learn(self, x: np.ndarray, y: np.ndarray, rate: np.ndarray) -> np.ndarray:
+        """rate (N,): خطوة التعلّم لكل جسد، و0 لمن لا يتعلم الآن."""
         grads, error = gradients(self.p, (x - self.mean) / self.std, y)
         self.t += 1
         out = {}
@@ -77,7 +80,8 @@ class Synapses:
             self.m[k] = 0.9 * self.m[k] + 0.1 * g
             self.s[k] = 0.999 * self.s[k] + 0.001 * g * g
             move = (self.m[k] / (1 - 0.9**self.t)) / (np.sqrt(self.s[k] / (1 - 0.999**self.t)) + 1e-8)
-            out[k] = self.p[k] - rate * move - rate * PULL / RATE * (self.p[k] - self.born[k])
+            step = np.reshape(rate, (-1, *[1] * (g.ndim - 1)))
+            out[k] = self.p[k] - step * (move + HOME * (self.p[k] - self.born[k]))
         self.p = {k: v.astype(np.float32) for k, v in out.items()}
         if self.t % SYNC == 0:
             self.slow = self.p
@@ -109,12 +113,12 @@ class Memory:
         self.felt[i] += weight * relief * ~self.ended[i][:, None]
         self.ended[i] |= ended
 
-    def review(self, net: Synapses, rng: np.random.Generator, rate: float) -> np.ndarray | None:
-        """يعيد دفعة لكل جسد ويتعلم منها. يعيد متوسط خطأ كل جسد (N,)."""
+    def review(self, net: Synapses, rng: np.random.Generator, rate: np.ndarray) -> None:
+        """يعيد دفعة لكل جسد ويتعلم منها. rate (N,)."""
         keep, bodies = self.did.shape
         have = min(self.count, keep)
         if have < 200:
-            return None
+            return
         # ما اكتمل ما بعده فقط: من الأقدم حتى ما قبل الأخير بـahead
         ok = (self.count - have + np.arange(have - self.ahead)) % keep
         chance = np.cumsum(self.surprise[ok] ** 0.6 + 1e-3, 0)
@@ -136,9 +140,7 @@ class Memory:
         y = y + self.gamma**self.ahead * alive[..., -1:] * tail
         x = self.x[k, b, self.did[k, b]].astype(np.float32).transpose(1, 0, 2)
         error = net.learn(x, y.transpose(1, 0, 2).astype(np.float32), rate)
-        off = np.abs(error).sum(2)  # (N, BATCH)
-        self.surprise[k, b] = off.T
-        return off.mean(1)
+        self.surprise[k, b] = np.abs(error).sum(2).T
 
 
 class PlasticMotor(Motor):
@@ -154,14 +156,20 @@ class PlasticMotor(Motor):
 
 
 class PlasticMind(Mind):
-    def __init__(self, params: Params, bodies: int, seed: int = 0, rate: float = RATE, curious: bool = True) -> None:
+    def __init__(self, params: Params, bodies: int, seed: int = 0, rate: float = RATE) -> None:
         super().__init__(params, bodies, PlasticMotor(Motor.load(), bodies))
-        self.rng, self.rate, self.curious = np.random.default_rng(seed), rate, curious
+        self.rng, self.rate = np.random.default_rng(seed), rate
         self.ideas = Synapses(params, bodies)
         self.steps = Memory(bodies, len(ACTIONS), len(self.motor.net.x_mean), KEEP, AHEAD, GAMMA)
         self.wins = Memory(bodies, ws.ROWS, len(ws.X_NAMES), KEEP // BEAT, 3, GAMMA**BEAT)
-        self.usual, self.recent = np.ones(bodies), np.ones(bodies)  # خطأ توقعه في عمره كله، وأخيرًا
-        self.slip = np.full(bodies, SLIP)
+        self.usual, self.lately, self.beats = np.zeros(bodies), np.zeros(bodies), 0
+
+    @property
+    def openness(self) -> np.ndarray:
+        """كم ينفتح التعلّم عند كل جسد (N,): 0 ما دامت المفاجأة دون ثلاثة أضعاف المعتاد، و1 حين تبلغ ستة."""
+        if self.beats < 2 * LATELY:  # لم يعش ما يكفي ليعرف المعتاد
+            return np.zeros(len(self.usual))
+        return np.clip(self.lately / (3 * self.usual + 1e-9) - 1, 0, 1)
 
     def score(self, m: Moment) -> np.ndarray:
         return np.where(m.there, self.ideas.say(m.offers).sum(2), -np.inf)
@@ -175,24 +183,25 @@ class PlasticMind(Mind):
             won = self.score(m).argmax(1)
             self.wins.put(m.offers, m.there, won)
             self.ignite(m, won)
+            size = np.abs(self.feelings.surprise)
+            self.beats += 1
+            self.lately += (size - self.lately) / min(self.beats, LATELY)
+            calm = self.openness == 0  # ما يجري والتعلّم مفتوح ليس من المعتاد
+            self.usual += calm * (size - self.usual) / min(self.beats, LIFELONG)
         act = self.act()
-        loose = self.rng.random(len(act)) < self.slip
+        loose = self.rng.random(len(act)) < SLIP
         act = np.where(loose, self.rng.integers(0, len(ACTIONS), len(act)), act)
         self.steps.put(self.motor.seen, np.ones((len(act), len(ACTIONS)), bool), act)
         return act
 
     def feel(self, relief: np.ndarray, ended: np.ndarray) -> None:
-        """ما ناله الجسد من فعله الأخير (N, 7)، وهل انقطعت حياته بإغماء. ثم يتعلم."""
+        """ما ناله الجسد من فعله الأخير (N, 7)، وهل انقطعت حياته بإغماء. ثم يتعلم إن خاب توقعه."""
         super().feel(relief, ended)
         self.steps.feel(relief, ended)
         since = (self.now - 1) % BEAT
         self.wins.feel(relief, ended, GAMMA**since)
-        if not self.rate:
-            return
-        off = self.steps.review(self.motor.synapses, self.rng, self.rate)
-        if since == BEAT - 1:
-            self.wins.review(self.ideas, self.rng, self.rate)
-        if off is not None and self.curious:
-            self.usual += (off - self.usual) / min(self.steps.count, 5000)
-            self.recent += (off - self.recent) / 100
-            self.slip = np.clip(SLIP * (self.recent / self.usual) ** 2, SLIP, MOST_SLIP)
+        rate = self.rate * self.openness
+        if rate.any():
+            self.steps.review(self.motor.synapses, self.rng, rate)
+            if since == BEAT - 1:
+                self.wins.review(self.ideas, self.rng, rate)

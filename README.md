@@ -137,7 +137,7 @@ pip install -r requirements.txt
 python train.py               # كل المحاور، واحدًا واحدًا
 python train.py emotion       # محور واحد
 python train_language.py      # فص اللغة: نحو دقيقة
-python train_sentence.py      # الجملة: نحو ثلاث دقائق
+python train_sentence.py      # الجملة: نحو دقيقتين
 python train_hippocampus.py   # الحُصين: أقل من دقيقة
 python train_awareness.py     # الوعي بالذات: نحو دقيقة ونصف
 python -m pytest -q

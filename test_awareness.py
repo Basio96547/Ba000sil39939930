@@ -12,7 +12,7 @@ def unseen():
     """لحظات الخرائط التي لم تُستعمل في التدريب ولا في قرار."""
     d = ta.load()
     test = d["group"] >= ta.TEST_FROM
-    return {k: d[k][test] for k in ("before", "action", "after")} | {
+    return {k: d[k][test] for k in ("before", "action", "after", "own")} | {
         "t": {r: t[test] for r, t in d["t"].items()},
         "unit": float(d["unit"]),
     }
@@ -113,16 +113,19 @@ def test_auroc():
 # ————— الأوزان المحفوظة، على خرائط لم ترها —————
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["يمشي بمنعكس", "يمشي بمخه"])
 @pytest.mark.parametrize("region", REGIONS)
-def test_every_region_reaches_90_percent_on_unseen_maps(region, said, unseen):
-    r, unit = REGIONS[region], unseen["unit"]
+def test_every_region_reaches_90_percent_on_unseen_maps(region, own, said, unseen):
+    r, unit, walk = REGIONS[region], unseen["unit"], unseen["own"] == own
     out = said[region] / unit if r.kind == "value" else said[region]
-    assert ta.score(out, unseen["t"][region], r.kind, unit) >= 0.90
+    assert ta.score(out[walk], unseen["t"][region][walk], r.kind, unit) >= 0.90
 
 
-def test_reflection_reaches_90_percent_on_unseen_maps(said, unseen):
-    each = [ta.auroc(said[f"reflection/{r}"], said[r].argmax(1) == unseen["t"][r]) for r in JUDGED]
-    assert np.mean(each) >= 0.90
+@pytest.mark.parametrize("own", [False, True], ids=["يمشي بمنعكس", "يمشي بمخه"])
+def test_reflection_reaches_90_percent_on_unseen_maps(own, said, unseen):
+    walk = unseen["own"] == own
+    right = {r: said[r].argmax(1) == unseen["t"][r] for r in JUDGED}
+    assert np.mean([ta.auroc(said[f"reflection/{r}"][walk], right[r][walk]) for r in JUDGED]) >= 0.90
 
 
 def test_same_event_stops_being_mine_if_i_wanted_the_opposite(brain, unseen):

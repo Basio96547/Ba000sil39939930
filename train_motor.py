@@ -407,12 +407,9 @@ def one_life(_=None) -> tuple[np.ndarray, dict]:
 
 def lived(maps, own: bool) -> tuple[np.ndarray, ...]:
     """لحظات فيها أسئلة الوعي وأجوبتها. own: يمشي بمخه الجديد، وإلا بالمنعكس الذي تعلّم الوعي من مشيه."""
-    from zubair.world import to_vector
+    from build_awareness import life, own_walk
 
-    from build_awareness import life
-
-    motor = Motor.load() if own else None
-    walk = (lambda obs: int(motor.decide(to_vector(obs)[None])[0])) if motor else None
+    walk = own_walk() if own else None
     return tuple(np.concatenate(v) for v in zip(*(life(s, walk) for s in maps), strict=True))
 
 

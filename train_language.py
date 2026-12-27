@@ -140,7 +140,9 @@ def take(d: Rows, pick: np.ndarray) -> Rows:
     return {k: None if v is None else v[pick] for k, v in d.items()}
 
 
-def develop(shape: Shape, d: Rows, rng: np.random.Generator) -> tuple[Rows, dict[str, int]]:
+def develop(
+    shape: Shape, d: Rows, rng: np.random.Generator, settle: int = SETTLE_EPOCHS
+) -> tuple[Rows, dict[str, int]]:
     """ولادة ← نمو بحسب الحاجة ← تقليم ← تثبيت. الحاجة تُقاس على ثُمن الجذور."""
     aside = held_out(d["group"], 8, rng) == 0
     seen, check = take(d, ~aside), take(d, aside)
@@ -165,7 +167,7 @@ def develop(shape: Shape, d: Rows, rng: np.random.Generator) -> tuple[Rows, dict
             kept, best = (dict(area.p), dict(area.live)), min(best, now)
     area.p, area.live = kept  # ما قُطع بعد آخر حال سليمة كان يُحتاج إليه، فيُستعاد
     area._forget_momentum()
-    area.learn(d, SETTLE_EPOCHS, SLOW, 0.0)
+    area.learn(d, settle, SLOW, 0.0)
     return area.p, {"neurons": area.neurons, "grown": grown, "connections": area.connections}
 
 

@@ -21,6 +21,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** يعرض صفحة التطبيق من ملفاته. المخ كله بايثون داخل الصفحة، وهنا بابان فقط: الملفات، وشبكة زبير حين يبحث. */
 public class MainActivity extends Activity {
@@ -124,9 +125,9 @@ public class MainActivity extends Activity {
             if (status >= 300 && status < 400) return answer(502, "تحويل إلى بروتوكول آخر");
             InputStream body = status < 400 ? http.getInputStream() : http.getErrorStream();
             String type = http.getContentType() == null ? "application/octet-stream" : http.getContentType();
-            String[] parts = type.split(";\\s*charset=", 2);
+            var charset = Pattern.compile("charset=\"?([\\w-]+)").matcher(type);
             if (body == null) body = new ByteArrayInputStream(new byte[0]);
-            return new WebResourceResponse(parts[0].trim(), parts.length > 1 ? parts[1].trim() : null, status,
+            return new WebResourceResponse(type.split(";")[0].trim(), charset.find() ? charset.group(1) : null, status,
                     http.getResponseMessage() == null || http.getResponseMessage().isEmpty() ? "-" : http.getResponseMessage(),
                     Map.of("Cache-Control", "no-store"), body);
         } catch (IOException | IllegalArgumentException e) {

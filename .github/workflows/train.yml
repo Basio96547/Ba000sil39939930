@@ -31,7 +31,8 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python train.py
-      - run: cat weights/results.md >> "$GITHUB_STEP_SUMMARY"
+      - run: python train_language.py
+      - run: cat weights/results.md weights/language.md >> "$GITHUB_STEP_SUMMARY"
       # بعد التدريب، لأن اختبارات السلوك تفحص الأوزان الجديدة. الفاشل منها يمنع الحفظ.
       - run: python -m pytest -q
       - name: Commit weights

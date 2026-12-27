@@ -1,4 +1,4 @@
-"""الجملة: معنى ← كلمات مرتّبة. ست مناطق صغيرة، أوزانها في weights/sentence.npz.
+"""الجملة: معنى ← كلام مرتّب، جملة أو جملًا متصلة. ست مناطق صغيرة، أوزانها في weights/sentence.npz.
 
     order    ما الكلمة التالية؟   تعلّمت من جمل قصيرة كتبها بشر
     mood     أي صيغة للفعل؟       ماضٍ، أو مضارع مرفوع أو منصوب أو مجزوم، بحسب ما قيل قبله
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +37,27 @@ PERSON_OF = (
     (3, 1, 1),
 )
 TENSES = ("ماضٍ", "حاضر", "مستقبل")
+
+#: الروابط: ما تفعله بما بعدها، ولفظها. «فعلي» بعده فعل منصوب، و«اسمي» بعده اسم أو ضمير يلتصق به
+LINKS = {
+    "أن": ("فعلي", "أَنْ"),
+    "أنّ": ("اسمي", "أَنَّ"),
+    "إنّ": ("اسمي", "إِنَّ"),
+    "لأنّ": ("اسمي", "لِأَنَّ"),
+    "ل": ("فعلي", "لِ"),
+    "كي": ("فعلي", "كَيْ"),
+    "قبل أن": ("فعلي", "قَبْلَ أَنْ"),
+    "بعد أن": ("فعلي", "بَعْدَ أَنْ"),
+    "عندما": ("ظرفي", "عِنْدَمَا"),
+    "إذا": ("ظرفي", "إِذَا"),
+    "لكنّ": ("اسمي", "لَكِنَّ"),
+    "و": ("عطف", "وَ"),
+    "ف": ("عطف", "فَ"),
+    "ثم": ("عطف", "ثُمَّ"),
+}
+EFFECTS = ("فعلي", "اسمي", "ظرفي", "عطف")
+#: ما يكمّل الفعل («أريد أن…»)، وما يبيّن سببه أو غايته أو وقته أو شرطه. والباقي يصل جملة بجملة
+COMPLEMENTS, SIDES = ("أن", "أنّ", "إنّ"), ("لأنّ", "ل", "كي", "قبل أن", "بعد أن", "عندما", "إذا")
 
 
 def person_number(person: int, feminine: int, plural: int) -> int:
@@ -82,6 +103,18 @@ class Quality:
 
 
 @dataclass(frozen=True, slots=True)
+class Link:
+    """معنى موصول بغيره: Link("لأنّ", معنى)."""
+
+    word: str  # من LINKS
+    meaning: Meaning
+
+    def __post_init__(self) -> None:
+        if self.word not in LINKS:
+            raise ValueError(f"الرابط واحد من {tuple(LINKS)}، وليس «{self.word}»")
+
+
+@dataclass(frozen=True, slots=True)
 class Meaning:
     """ما يُراد قوله، بلا ترتيب. `who` لازم، ومعه خبر واحد على الأقل."""
 
@@ -92,8 +125,13 @@ class Meaning:
     when: str | None = None  # ظرف جاهز: الآنَ، غَدًا
     tense: str = "حاضر"
     negative: bool = False
+    clause: Link | None = None  # يكمّل الفعل، من COMPLEMENTS: أُرِيدُ أَنْ آكُلَ
+    side: Link | None = None  # سبب أو غاية أو وقت أو شرط، من SIDES: لِأَنِّي جَائِع
 
     def __post_init__(self) -> None:
+        for link, allowed in ((self.clause, COMPLEMENTS), (self.side, SIDES)):
+            if link is not None and link.word not in allowed:
+                raise ValueError(f"الرابط هنا واحد من {allowed}، وليس «{link.word}»")
         if self.tense not in TENSES:
             raise ValueError(f"الزمن واحد من {TENSES}، وليس «{self.tense}»")
         if self.what is None and self.place is None:
@@ -106,7 +144,7 @@ class Meaning:
 
 # ————— المعنى أرقامًا، كما تراه الشبكات —————
 
-PIECES = ("what", "who", "whom", "prep", "place", "when")
+PIECES = ("what", "who", "whom", "prep", "place", "when", "clause", "side")
 PARTICLES = ("كان", "ليس", "لم", "لا", "لن", "غير", "ما", "س", "سوف")
 TOKENS = (*PIECES, *PARTICLES, "END")
 T = {name: i for i, name in enumerate(TOKENS)}
@@ -122,6 +160,9 @@ COLUMNS = (
     "when",
     "negative",
     "tense",
+    "inside",  # الجملة نفسها بعد رابط: 0 لا، ثم EFFECTS
+    "clause",  # 0 غائب، ثم COMPLEMENTS
+    "side",  # 0 غائب، ثم SIDES
 )
 C = {name: i for i, name in enumerate(COLUMNS)}
 MOODS = ("ماضٍ", "مرفوع", "منصوب", "مجزوم")
@@ -136,12 +177,16 @@ def _noun(n: Pronoun | Thing | None) -> list[int]:
     return [2 if n.known else 3 if n.named else 4, 3, int(n.feminine), int(n.plural)]
 
 
-def numbers(m: Meaning) -> np.ndarray:
+def numbers(m: Meaning, inside: str | None = None) -> np.ndarray:
+    """inside: الرابط الذي تُقال الجملة بعده."""
     kind = 3 if m.what is None else 1 + (Verb, Quality, Thing).index(type(m.what))
     extra = m.place if m.what is not None else None  # بلا فعل ولا صفة، المكان هو الخبر
     prep, place = (0, None) if extra is None else (1 + PREPOSITIONS.index(extra[0]), extra[1])
     defined = isinstance(m.what, Thing) and (m.what.known or m.what.named)
     rest = [prep, kind, defined, m.when is not None, m.negative, TENSES.index(m.tense)]
+    rest += [0 if inside is None else 1 + EFFECTS.index(LINKS[inside][0])]
+    rest += [0 if m.clause is None else 1 + COMPLEMENTS.index(m.clause.word)]
+    rest += [0 if m.side is None else 1 + SIDES.index(m.side.word)]
     return np.array([*_noun(m.who), *_noun(m.whom), *_noun(place), *rest], np.int8)
 
 
@@ -165,6 +210,9 @@ def features(meaning: np.ndarray, said: np.ndarray, last: np.ndarray) -> np.ndar
     what = one(col("what"), 4)[:, 1:]
     out += [what & ~said[:, [T["what"]]], what, (col("what_known") > 0)[:, None]]
     out.append(((col("when") > 0) & ~said[:, T["when"]])[:, None])
+    for name, words in (("clause", COMPLEMENTS), ("side", SIDES)):
+        out.append(one(col(name), len(words) + 1)[:, 1:] & ~said[:, [T[name]]])
+    out.append(one(col("inside"), len(EFFECTS) + 1)[:, 1:])
     particles = said[:, len(PIECES) : END]
     # النفي والزمن أداتهما في الجملة الاسمية غيرها في الفعلية: «غَيْر جَائِع» و«لَا آكُلُ»
     aim = 6 * nominal + 3 * col("negative") + col("tense")
@@ -198,9 +246,12 @@ def sayable(meaning: np.ndarray, said: np.ndarray, last: np.ndarray, guard: bool
     has = np.ones((len(meaning), len(TOKENS)), bool)
     for name in ("who", "whom", "place"):
         has[:, T[name]] = meaning[:, C[f"{name}_kind"]] > 0
-    has[:, T["prep"]], has[:, T["when"]] = meaning[:, C["prep"]] > 0, meaning[:, C["when"]] > 0
+    for name in ("prep", "when", "clause", "side"):
+        has[:, T[name]] = meaning[:, C[name]] > 0
     past, future = (meaning[:, C["tense"]] == TENSES.index(t) for t in ("ماضٍ", "مستقبل"))
     negative, verb = meaning[:, C["negative"]] > 0, meaning[:, C["what"]] == 1
+    pronoun = meaning[:, C["who_kind"]] == 1
+    after_name = meaning[:, C["inside"]] == 1 + EFFECTS.index("اسمي")
     if guard:
         has[:, NEGATIONS] = negative[:, None]
         has[:, FUTURE] = future[:, None]
@@ -210,10 +261,12 @@ def sayable(meaning: np.ndarray, said: np.ndarray, last: np.ndarray, guard: bool
         after_verb = attached & (last == T["what"])
         has[:, T["whom"]] &= ~attached | after_verb
         has &= ~after_verb[:, None] | (np.arange(len(TOKENS)) == T["whom"])
+        # والضمير بعد «أنّ» يلتصق بها: «لِأَنِّي»، فيُقال أولًا
+        has &= ~(after_name & pronoun & (last < 0))[:, None] | (np.arange(len(TOKENS)) == T["who"])
     has &= ~said
     has[:, END] = said.any(1)
     if guard:
-        dropped = (meaning[:, C["who_kind"]] == 1) & verb  # «آكُلُ» فيها ضميرها
+        dropped = pronoun & verb & ~after_name  # «آكُلُ» فيها ضميرها
         left = has[:, : len(PIECES)].copy()
         left[:, T["who"]] &= ~dropped
         left = left.any(1) | (negative & ~said[:, NEGATIONS].any(1))
@@ -224,10 +277,14 @@ def sayable(meaning: np.ndarray, said: np.ndarray, last: np.ndarray, guard: bool
 
 
 def arrange(
-    net: dict[str, np.ndarray], meaning: np.ndarray, guard: bool = True, beam: int = 5
+    net: dict[str, np.ndarray],
+    meaning: np.ndarray,
+    guard: bool = True,
+    beam: int = 5,
+    start: tuple[int, ...] = (),
 ) -> tuple[list[int], float]:
-    """معنى واحد ← أرجح ترتيب عند الشبكة، واحتماله."""
-    paths, done = [((), 0.0)], []
+    """معنى واحد ← أرجح ترتيب عند الشبكة، واحتماله. وstart ما قيل منه فعلًا."""
+    paths, done = [(start, 0.0)], []
     while paths:
         said = np.zeros((len(paths), len(TOKENS)), bool)
         for i, (path, _) in enumerate(paths):
@@ -258,7 +315,9 @@ def asked(present: np.ndarray, mood: np.ndarray, person: np.ndarray) -> np.ndarr
     """المضارع مرمّزًا (N, SLOTS, 2) والصيغة والشخص ← رقم السؤال."""
     size = (present[:, :, 1] >= 0).sum(1)
     stem = present[np.arange(len(present)), np.maximum(size - 2, 0), 1]
-    u = np.isin(stem, [VOWELS.index("u"), VOWELS.index("U")])
+    end = present[np.arange(len(present)), size - 1, 1]
+    # «يَدْعُو» واوه في آخره، ومنها دَعَوْتُ لا «دَعَيْتُ»
+    u = np.isin(stem, [VOWELS.index("u"), VOWELS.index("U")]) | (end == VOWELS.index("U"))
     return np.where(mood == PAST, person + len(PERSONS) * u, len(PERSONS) * (mood + 1) + person)
 
 
@@ -268,7 +327,7 @@ PRONOUN_WORDS = ("أَنَا", "أَنْتَ", "أَنْتِ", "هُوَ", "هِ
 ATTACHED = ("نِي", "كَ", "كِ", "هُ", "هَا", "نَا", "كُمْ", "هُمْ", "هُنَّ")
 PARTICLE_WORDS = dict(zip(PARTICLES[2:], ("لَمْ", "لَا", "لَنْ", "غَيْر", "مَا", "سَ", "سَوْفَ"), strict=True))
 PREPOSITION_WORDS = ("بِ", "فِي", "مِنْ", "لِ", "عَلَى", "إِلَى", "مَعَ", "عَنْ")
-JOINED = ("سَ", "بِ", "لِ")  # تُكتب ملتصقة بما بعدها
+JOINED = ("سَ", "بِ", "لِ", "وَ", "فَ")  # تُكتب ملتصقة بما بعدها
 MEETING = {"مِنْ": "\u064e", "عَنْ": "\u0650"}
 SUN = "تثدذرزسشصضطظلن"
 BE = Verb("كَانَ", "يَكُونُ")
@@ -297,6 +356,18 @@ def attach(verb: str, pronoun: Pronoun) -> str:
     return verb + ATTACHED[PERSONS.index(pronoun.name)]
 
 
+def after_link(link: str, words: list[str], who: Pronoun | Thing) -> list[str]:
+    """الرابط ملفوظًا قبل جملته، وضميرها ملتصق به: لِأَنِّي، أَنَّهُ. و«أن لا» تُكتب «ألّا»."""
+    effect, text = LINKS[link]
+    if effect == "اسمي" and isinstance(who, Pronoun):
+        if who.name == "أنا":
+            return [text[: text.rindex("ن") + 1] + "\u0651\u0650ي", *words[1:]]
+        return [text + ATTACHED[PERSONS.index(who.name)], *words[1:]]
+    if text.endswith("أَنْ") and words[0] == "لَا":
+        return [text[:-2] + "لَّا", *words[1:]]
+    return [text, *words]
+
+
 def join(words: Sequence[str]) -> str:
     out = ""
     for before, word in zip(["", *words], words, strict=False):
@@ -315,6 +386,43 @@ def join(words: Sequence[str]) -> str:
 class Sentence:
     text: str
     certainty: float  # احتمال الجملة كلها عند الشبكات الست
+
+
+class Memory:
+    """ما ذُكر قبل قليل. قاعدة مكتوبة باليد لا شبكة: أمثلة إعادة الاسم في بنك الجمل ثمانية، فلا تكفي للتعلّم.
+
+    صاحب الجملة السابقة يصير ضميرًا، وغيره كذلك إن لم يلتبس بمذكور آخر يوافق الضمير نفسه. والملتبس يُعاد معرّفًا.
+    """
+
+    def __init__(self) -> None:
+        self.heard: list[Thing] = []  # الأقدم أولًا
+        self.topic: Thing | None = None
+
+    def _pronoun(self, n: Thing) -> int:
+        return person_number(3, n.feminine, int(n.plural))
+
+    def _known(self, n: Pronoun | Thing | None) -> Pronoun | Thing | None:
+        old = next((h for h in self.heard if isinstance(n, Thing) and h.word == n.word), None)
+        if old is None:
+            return n
+        rivals = [h for h in self.heard if h is not old and self._pronoun(h) == self._pronoun(old)]
+        if old is self.topic or not rivals:
+            return Pronoun(PERSONS[self._pronoun(old)])
+        return n if n.named else replace(n, known=True)
+
+    def recall(self, m: Meaning) -> Meaning:
+        who, whom = self._known(m.who), self._known(m.whom)
+        place = m.place
+        if place and any(h.word == place[1].word for h in self.heard) and not place[1].named:
+            place = place[0], replace(place[1], known=True)  # «فيه» خارج ما تقوله الشبكة، فيُعاد الاسم
+        return replace(m, who=who, whom=whom, place=place)
+
+    def hear(self, m: Meaning) -> None:
+        for n in (m.who, m.whom, m.place and m.place[1]):
+            if isinstance(n, Thing) and all(h.word != n.word for h in self.heard):
+                self.heard.append(n)
+        if isinstance(m.who, Thing):
+            self.topic = next(h for h in self.heard if h.word == m.who.word)
 
 
 class Speaker:
@@ -336,8 +444,10 @@ class Speaker:
             word += "ا"  # ألف واو الجماعة
         if mood == PAST and person == _WE:
             word = re.sub("ى$", "ا", word)  # شَرِبْنَا
-        if mood == PAST and word.endswith("ى") and verb.past.endswith("ا"):
-            word = word[:-1] + "ا"  # دَعَا
+        elif (given := verb.past if mood == PAST else verb.present)[-1] in "اى":
+            word = re.sub(
+                "\u064e[اى]$", "\u064e" + given[-1], word
+            )  # دَعَا ومَشَى ويَرَى: الصوت واحد والكتابة اثنتان
         return word, float(sure[0])
 
     def form(self, meaning: np.ndarray, path: Sequence[int], token: int) -> tuple[int, int, float]:
@@ -351,13 +461,44 @@ class Speaker:
         return mood, person_number(who, feminine, plural), float(np.prod([p.max() for p in prob.values()]))
 
     def say(self, m: Meaning) -> Sentence:
-        meaning = numbers(m)
-        path, sure = arrange(self.nets["order"], meaning)
+        words, sure = self._words(m, None, Memory())
+        return Sentence(join(words), sure)
+
+    def tell(self, *told: Meaning | Link) -> Sentence:
+        """عدة معانٍ ← كلام متصل. ما ذُكر في جملة يصير ضميرًا أو معرّفًا في التي بعدها."""
+        memory, text, sure = Memory(), "", 1.0
+        for one in told:
+            link, m = (one.word, one.meaning) if isinstance(one, Link) else (None, one)
+            words, p = self._words(m, link, memory)
+            text += (" " if link else ". ") * bool(text) + join(words)
+            sure *= p
+        return Sentence(text, sure)
+
+    def _words(self, told: Meaning, link: str | None, memory: Memory) -> tuple[list[str], float]:
+        m = memory.recall(told)
+        path, sure = arrange(self.nets["order"], numbers(m, link))
         words: list[str] = []
+        if path[0] in (
+            T["clause"],
+            T["side"],
+        ):  # قيل قبل صاحب الجملة، فقد يصير ضميرًا بعده: «عِنْدَمَا نَامَ الوَلَد …»
+            first = m.clause if path[0] == T["clause"] else m.side
+            words, p = self._words(first.meaning, first.word, memory)
+            sure, m = sure * p, memory.recall(told)
+            path, p = arrange(self.nets["order"], numbers(m, link), start=(path[0],))
+            sure *= p
+        meaning = numbers(m, link)
+        memory.hear(m)
         for i, t in enumerate(path):
             name = TOKENS[t]
             verb = BE if name == "كان" else m.what if name == "what" else None
-            if name == "ليس" or isinstance(verb, Verb | Quality):
+            if name in ("clause", "side"):
+                if i > 0:
+                    held = m.clause if name == "clause" else m.side
+                    more, p = self._words(held.meaning, held.word, memory)
+                    sure *= p
+                    words += more
+            elif name == "ليس" or isinstance(verb, Verb | Quality):
                 mood, person, p = self.form(meaning, path[:i], t)
                 sure *= p
                 if name == "ليس":
@@ -388,4 +529,4 @@ class Speaker:
                     words.append(PRONOUN_WORDS[PERSONS.index(n.name)])
                 else:
                     words[-1] = attach(words[-1], n)
-        return Sentence(join(words), sure)
+        return after_link(link, words, m.who) if link else words, sure

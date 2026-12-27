@@ -24,7 +24,20 @@ from collections.abc import Iterator
 import numpy as np
 
 from language import SLOTS, Sounds, encode, sounds
-from sentence import COLUMNS, MOODS, PARTICLES, PAST, PERSON_OF, PREPOSITIONS, C, T
+from sentence import (
+    COLUMNS,
+    COMPLEMENTS,
+    EFFECTS,
+    LINKS,
+    MOODS,
+    PARTICLES,
+    PAST,
+    PERSON_OF,
+    PREPOSITIONS,
+    SIDES,
+    C,
+    T,
+)
 from train import DATA
 
 RAW = "https://raw.githubusercontent.com"
@@ -32,7 +45,22 @@ PUD = f"{RAW}/UniversalDependencies/UD_Arabic-PUD/c606299bc9eb8baa6c61c8dd3efc9a
 PUD_SHA = "befc6dd18b5b8803644ae8208e2e5f52c0957a36437627c05110914ec42281a3"
 UNIMORPH = f"{RAW}/unimorph/ara/e9b7521ab75e3a7da6f996a428031164993e6f19/ara_atb"
 UNIMORPH_SHA = "7591a52634b0bbe6b6e28b4f4455d863a0c2580653526d23c04217e5f08b0961"
-LONGEST = 8
+LONGEST = 10
+
+#: كيف يكتب الناس كل رابط. الأطول أولًا، و«أن» و«إن» و«لكن» يحسمها ما بعدها
+WRITTEN = {
+    ("قبل", "أن"): "قبل أن",
+    ("بعد", "أن"): "بعد أن",
+    ("ل", "أن"): "لأنّ",
+    ("ل", "كي"): "كي",
+    ("إذا", "ما"): "إذا",
+    **{(w,): "لأنّ" for w in ("لأن", "لان")},
+    **{(w,): "كي" for w in ("كي", "لكي")},
+    **{(w,): "عندما" for w in ("عندما", "حين", "حينما", "بينما")},
+    **{(w,): "إذا" for w in ("إذا", "اذا", "لو")},
+    **{(w,): w for w in ("ل", "و", "ف", "ثم")},
+    **{(w,): "و" for w in ("أو", "بل")},
+}
 
 #: بعد هذه الأدوات يجب أن يتقدم الاسم على الفعل، فترتيبها ليس اختيار المتكلم
 SHIFTING = {"إن", "أن", "ان", "لكن", "كأن", "لأن"}
@@ -92,6 +120,30 @@ def noun(w: Word, before: Word | None) -> list[int]:
     return [kind, person, int(w.has.get("Gender") == "Fem"), int(w.has.get("Number") == "Plur")]
 
 
+def linker(core: Word, words: list[Word], children: dict[int, list[Word]]) -> tuple[str, int, int] | None:
+    """الرابط الذي قبل الجملة: اسمه في LINKS، وأول كلمة فيه، وآخر كلمة."""
+    found = None
+    for w in children[core.at]:
+        if w.at > core.at or w.role.split(":")[0] not in ("mark", "cc", "case", "advmod", "compound", "dep"):
+            continue
+        texts = [k.text for k in words[w.at - 1 : w.at + 1]]
+        size = next((n for n in (2, 1) if tuple(texts[:n]) in WRITTEN), 1)
+        name, last = WRITTEN.get(tuple(texts[:size])), w.at + size - 1
+        after = [k for k in words[last : last + 2] if k.text not in NEGATIONS]
+        verb = bool(after) and after[0].kind == "VERB"
+        if w.text in ("أن", "ان"):
+            name = "أن" if verb else "أنّ"
+        elif w.text == "إن":
+            name = "إذا" if verb else "إنّ"
+        elif w.text == "لكن":
+            name = "و" if verb else "لكنّ"
+        elif name == "ل" and not (w.role == "mark" and verb):
+            continue
+        if name and (found is None or last > found[2]):
+            found = name, w.at, last
+    return found
+
+
 def clauses(
     words: list[Word],
 ) -> Iterator[tuple[np.ndarray, list[int], list[tuple[int, int, int]], list[Word]]]:
@@ -110,29 +162,32 @@ def clauses(
                 continue
         elif not subjects or core.kind not in ("ADJ", "NOUN", "PROPN"):
             continue
-        if len(subjects) > 1 or any(w.role in ("csubj", "csubj:pass", "expl", "aux") for w in parts):
+        if len(subjects) > 1 or any(w.role in ("expl", "aux") for w in parts):
+            continue
+        link = linker(core, words, children)
+        # «يجب أن أنام»: ما بعد «أن» فاعل، ولا فاعل غيره
+        if any(w.role.startswith("csubj") and (subjects or not linker(w, words, children)) for w in parts):
             continue
         shifted = any(w.text in SHIFTING and w.role in ("mark", "compound:prt", "dep", "cc") for w in parts)
         if subjects and subjects[0].kind == "PRON" and subjects[0].text in CLITICS:
             held = before(subjects[0])
             if held is None or held.text not in SHIFTING | {"ليس", "ليست"}:
                 continue  # ضمير لصق مصدرًا: «رفضهم»
-            if is_verb:  # «أنه ينام»: الضمير في الفعل، والأداة خارج المعنى
-                parts, subjects = [w for w in parts if w is not subjects[0]], []
-        elif shifted and is_verb and subjects:
+        elif shifted and is_verb and subjects and link is None:
             continue
         elif not is_verb and subjects[0].has.get("Case") == "Gen":
             continue  # مضاف إليه لا مبتدأ
         if any(w.kind == "PRON" and (w.has.get("PronType") == "Rel" or w.text in RELATIVE) for w in parts):
             continue
-        yield from _clause(core, parts, subjects, children, before)
+        yield from _clause(core, parts, subjects, children, words, link)
 
 
 SOUND = ("ون", "ين", "و")  # جمع المذكر السالم
 RELATIVE = {"التي", "الذي", "الذين", "ما", "من"}
 
 
-def _clause(core, parts, subjects, children, before):
+def _clause(core, parts, subjects, children, words, link):
+    before = lambda w: words[w.at - 2] if w.at > 1 else None
     is_verb, names = core.kind == "VERB", ("NOUN", "PROPN", "PRON")
     cases = lambda w: [k for k in children[w.at] if k.role == "case"]
     m = np.zeros(len(COLUMNS), np.int8)
@@ -195,6 +250,22 @@ def _clause(core, parts, subjects, children, before):
             said.append((w.at, w.text, w))
     m[C["tense"]] = ("past", "present", "future").index(tense)
 
+    if link:
+        m[C["inside"]] = 1 + EFFECTS.index(LINKS[link[0]][0])
+    for w in parts:
+        if w.role.split(":")[0] in ("ccomp", "xcomp", "csubj", "advcl") and (
+            held := linker(w, words, children)
+        ):
+            name = next(
+                (n for n, names in (("clause", COMPLEMENTS), ("side", SIDES)) if held[0] in names), None
+            )
+            if name is None:
+                continue
+            if m[C[name]]:  # سببان أو تكملتان: ليست جملة قصيرة
+                return
+            m[C[name]] = 1 + (COMPLEMENTS if name == "clause" else SIDES).index(held[0])
+            said.append((held[1], name, w))
+
     times = [
         w
         for w in parts
@@ -215,14 +286,16 @@ def _clause(core, parts, subjects, children, before):
         if w is not None:
             put_place(w)
         said.sort(key=lambda s: s[0])
+        if link and said[0][0] <= link[2]:  # شيء من الجملة تقدّم على رابطها
+            continue
         path = [T[name] for _, name, _ in said]
         apart = T["prep"] in path and path[path.index(T["prep"]) + 1 :][:1] != [T["place"]]
         if not 2 <= len(path) <= LONGEST or apart or len(set(path)) < len(path):
             continue
-        yield m, path, _forms(said, subjects), [s[2] for s in said]
+        yield m, path, _forms(said, subjects, link), [s[2] for s in said]
 
 
-def _forms(said, subjects) -> list[tuple[int, int, int]]:
+def _forms(said, subjects, link) -> list[tuple[int, int, int]]:
     """جمع التكسير المذكر لا يقول هل هو لعاقل، فلا يُعرف منه مع من يتفق الفعل: لا يدخل هنا."""
     who = subjects[0] if subjects else None
     broken = who is not None and who.kind != "PRON" and who.has.get("Number") == "Plur"
@@ -236,8 +309,9 @@ def _forms(said, subjects) -> list[tuple[int, int, int]]:
                 mood = PAST
             elif w.has.get("Mood") in UD_MOOD:
                 mood = MOODS.index(UD_MOOD[w.has["Mood"]])
-                # منصوب بلا «لن» نصبته «أن» قبل الجملة القصيرة، فلا شيء فيها يفسّره
-                if mood == MOODS.index("منصوب") and not any(name == "لن" for _, name, _ in said):
+                # منصوب بلا «لن» ولا رابط ينصبه: لا شيء في المعنى يفسّره
+                explained = (link and LINKS[link[0]][0] == "فعلي") or any(name == "لن" for _, name, _ in said)
+                if mood == MOODS.index("منصوب") and not explained:
                     mood = -1
             out.append((at, mood, -1 if unknown else w.person()))
     return out

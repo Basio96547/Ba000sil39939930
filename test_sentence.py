@@ -14,6 +14,7 @@ from sentence import (
     MOODS,
     PERSONS,
     TOKENS,
+    Link,
     Meaning,
     Pronoun,
     Quality,
@@ -30,6 +31,7 @@ from train_language import Area, take
 from train_language import loss_and_grads as inflect_loss
 
 ME, HE = Pronoun("أنا"), Pronoun("هو")
+WANT, GO, MUST = Verb("أَرَادَ", "يُرِيدُ"), Verb("ذَهَبَ", "يَذْهَبُ"), Verb("وَجَبَ", "يَجِبُ")
 EAT, DRINK, SLEEP = Verb("أَكَلَ", "يَأْكُلُ"), Verb("شَرِبَ", "يَشْرَبُ"), Verb("نَامَ", "يَنَامُ")
 FRUIT, WATER, HOME = Thing("ثَمَرَة", feminine=True), Thing("مَاء", known=True), Thing("بَيْت", known=True)
 
@@ -123,6 +125,29 @@ def test_a_tree_becomes_a_short_sentence_and_its_meaning():
     assert dict(zip(COLUMNS, m, strict=True)) == dict(zip(COLUMNS, numbers(same), strict=True))
 
 
+JOINED = """1\tيريد\tأَرَاد\tVERB\t_\tAspect=Imp|Gender=Masc|Mood=Ind|Number=Sing|Person=3|Voice=Act\t0\troot\t_\t_
+2\tالولد\tوَلَد\tNOUN\t_\tCase=Nom|Definite=Def|Gender=Masc|Number=Sing\t1\tnsubj\t_\t_
+3\tأن\tأَن\tSCONJ\t_\t_\t4\tmark\t_\t_
+4\tينام\tنَام\tVERB\t_\tAspect=Imp|Gender=Masc|Mood=Sub|Number=Sing|Person=3|Voice=Act\t1\tccomp\t_\t_
+5\tل\tل\tADP\t_\t_\t8\tmark\t_\t_
+6\tأن\tأَنّ\tSCONJ\t_\t_\t8\tmark\t_\t_
+7\tه\tهُوَ\tPRON\t_\tGender=Masc|Number=Sing|Person=3\t8\tnsubj\t_\t_
+8\tمتعب\tمُتعَب\tADJ\t_\tCase=Nom|Gender=Masc|Number=Sing\t1\tadvcl\t_\t_
+9\tالآن\tالآن\tADV\t_\t_\t4\tadvmod\t_\t_"""
+
+
+def test_a_joined_tree_becomes_a_meaning_inside_a_meaning():
+    (words,) = sentences(JOINED)
+    found = {tuple(TOKENS[i] for i in path): (m, forms) for m, path, forms, _ in clauses(words)}
+    assert set(found) == {("what", "who", "clause", "side"), ("what", "when"), ("who", "what")}
+    sleep, tired = Meaning(HE, SLEEP, when="الآنَ"), Meaning(HE, Quality("مُتْعَب"))
+    whole = Meaning(Thing("وَلَد", known=True), WANT, clause=Link("أن", sleep), side=Link("لأنّ", tired))
+    assert (found["what", "who", "clause", "side"][0] == numbers(whole)).all()
+    assert (found["what", "when"][0] == numbers(sleep, "أن")).all()
+    assert (found["who", "what"][0] == numbers(tired, "لأنّ")).all()
+    assert found["what", "when"][1] == [(0, MOODS.index("منصوب"), PERSONS.index("هو"))]
+
+
 def test_verb_endings_are_kept_because_they_tell_the_moods_apart():
     assert (
         spoken("أَنامُ")[-1] == ("م", "u")
@@ -182,6 +207,39 @@ def test_says_short_sentences_it_was_never_shown(speaker, meaning, text):
     assert same(speaker.say(meaning).text, text)
 
 
+@pytest.mark.parametrize(
+    ("meaning", "text"),
+    [
+        (
+            Meaning(
+                ME, WANT, clause=Link("أن", Meaning(ME, EAT)), side=Link("لأنّ", Meaning(ME, Quality("جَائِع")))
+            ),
+            "أُرِيدُ أَنْ آكُلَ لِأَنِّي جَائِع",
+        ),
+        (Meaning(HE, MUST, clause=Link("أن", Meaning(ME, SLEEP))), "يَجِبُ أَنْ أَنَامَ"),
+        (Meaning(ME, WANT, clause=Link("أن", Meaning(ME, SLEEP, negative=True))), "أُرِيدُ أَلَّا أَنَامَ"),
+        (
+            Meaning(ME, GO, place=("إلى", HOME), side=Link("كي", Meaning(ME, SLEEP))),
+            "أَذْهَبُ إِلَى البَيْت كَيْ أَنَامَ",
+        ),
+    ],
+)
+def test_says_sentences_inside_sentences(speaker, meaning, text):
+    assert same(speaker.say(meaning).text, text)
+
+
+def test_what_was_just_said_becomes_a_pronoun(speaker):
+    boy, dog = Thing("وَلَد", known=True), Thing("كَلْب", known=True)
+    ate = Meaning(boy, EAT, whom=FRUIT, tense="ماضٍ")
+    told = speaker.tell(ate, Link("ثم", Meaning(boy, SLEEP, tense="ماضٍ"))).text
+    assert same(told, "أَكَلَ الوَلَد ثَمَرَة ثُمَّ نَامَ")
+    told = speaker.tell(ate, Meaning(FRUIT, Quality("مُرّ"))).text
+    assert same(told, "أَكَلَ الوَلَد ثَمَرَة. هِيَ مُرَّة")
+    # «هو» هنا يلتبس بين الولد والكلب، فيُعاد الاسم
+    saw = Meaning(boy, Verb("رَأَى", "يَرَى"), whom=dog, tense="ماضٍ")
+    assert "الكَلْب" in speaker.tell(saw, Meaning(dog, SLEEP, tense="ماضٍ")).text.split(".")[1]
+
+
 def test_the_state_changes_the_sentence_and_no_part_of_it_is_stored(speaker):
     """المعنى نفسه مع كل شخص يعطي تصريفًا مختلفًا: لا جملة محفوظة. و«هنّ» خارجها، فأمثلتها عند البشر نادرة."""
     said = {speaker.say(Meaning(Pronoun(p), DRINK, whom=WATER, tense="ماضٍ")).text for p in PERSONS[:-1]}
@@ -191,6 +249,20 @@ def test_the_state_changes_the_sentence_and_no_part_of_it_is_stored(speaker):
 def test_broca_supplies_the_word_and_the_sentence_places_it(speaker):
     word = Language.load().derive("نَامَ", "فاعل").word
     assert speaker.say(Meaning(HE, Quality(word))).text == "هُوَ نَائِم"
+
+
+@pytest.mark.parametrize(
+    ("verb", "form", "person", "text"),
+    [
+        (EAT, "منصوب", "أنا", "آكُلَ"),
+        (Verb("دَعَا", "يَدْعُو"), "ماضٍ", "أنا", "دَعَوْتُ"),
+        (Verb("دَعَا", "يَدْعُو"), "ماضٍ", "هو", "دَعَا"),
+        (Verb("مَشَى", "يَمْشِي"), "ماضٍ", "هو", "مَشَى"),
+        (Verb("رَأَى", "يَرَى"), "مرفوع", "هي", "تَرَى"),
+    ],
+)
+def test_common_verbs_and_their_final_alif(speaker, verb, form, person, text):
+    assert same(speaker.inflect(verb, MOODS.index(form), PERSONS.index(person))[0], text)
 
 
 def test_spelling_joins_what_arabic_joins():
@@ -207,6 +279,8 @@ def test_spelling_joins_what_arabic_joins():
         lambda: Meaning(ME, Quality("جَائِع"), whom=FRUIT),
         lambda: Meaning(ME, SLEEP, tense="أمس"),
         lambda: Meaning(ME, SLEEP, place=("فوق", HOME)),
+        lambda: Link("لعلّ", Meaning(ME, SLEEP)),
+        lambda: Meaning(ME, WANT, clause=Link("لأنّ", Meaning(ME, SLEEP))),
         lambda: Speaker.load().say(Meaning(ME, Verb("نام", "ينام"))),  # بلا تشكيل
     ],
 )
@@ -220,7 +294,9 @@ def test_refuses_what_it_cannot_say(wrong):
 
 def test_every_skill_passes_90_percent_on_sentences_and_roots_it_never_saw():
     with np.load(WEIGHTS / "sentence.npz", allow_pickle=False) as f:
-        assert min(f[f"score_{k}"] for k in ("words", "human", "mood", "agree", "inflect")) >= 0.9
+        assert (
+            min(f[f"score_{k}"] for k in ("words", "human", "mood", "agree", "inflect", "long_words")) >= 0.9
+        )
         assert f["score_exact"] > f["score_table"]  # التعلّم أفضل من حفظ أشيع ترتيب
 
 

@@ -71,7 +71,8 @@ def _self(before, action, after):
 
 
 def _end(before, action, after):
-    return np.hstack([after[:, AT["body"]], after[:, AT["proprio"]], after[:, AT["brightness"]]])
+    smell = _log_smell(after)[:, AT["smell"]][:, ::5]  # هنا، بلا الجهات: قرب الطعام والماء والبيت يغيّر المصير
+    return np.hstack([after[:, AT["body"]], after[:, AT["proprio"]], after[:, AT["brightness"]], smell])
 
 
 @dataclass(frozen=True, slots=True)

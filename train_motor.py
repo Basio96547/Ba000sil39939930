@@ -2,14 +2,16 @@
 
     python train_motor.py ../zubair childhood   الطفولة: نحو ثماني دقائق
     python train_motor.py ../zubair mature      النضج، ويحفظ weights/motor.npz: نحو أربع دقائق
+    python train_motor.py ../zubair adapt <awareness.npz القديم>   بعد أي تغيير في الوعي: نحو نصف دقيقة
     python train_motor.py ../zubair exam        الامتحان، ويكتب weights/motor.md: نحو ربع ساعة
 
 المأخوذ من زبير: عالمه وجسده وحواسه، ومبدأ قشرته الحركية (`sensorimotor.py`): يتعلّم من راحة جسده وحدها، بلا مكافأة.
 
 1) الطفولة: يعيش على خرائط كثيرة، ولكل حاجة خلاياها. تبدأ كل حاجة بخليتين، ثم تُزاد الخلايا أثناء الحياة للحاجات
-   بقدر خطئها. أربعة أطفال، ويبقى الأفضل على خرائط التطوير.
+   بقدر خطئها. يبقى أفضل الأطفال على خرائط التطوير.
 2) النضج: يُقصّ أضعف الاتصالات خُمسًا بعد خُمس (`train.prune`)، ويُحكم على كل قصّة بحياة الجسد نفسه.
-3) الامتحان: خرائط لم تُستعمل في تعلّم ولا في اختيار. شروط النجاح في `CLAIMS` وأُودعت قبل أول تشغيل له.
+3) التكييف: إذا تغيّر الوعي تغيّرت أحكامه التي اعتادتها الحركة. فتتعلّم أن تقول بالوعي الجديد ما كانت تقوله بالقديم.
+4) الامتحان: خرائط لم تُستعمل في تعلّم ولا في اختيار. شروط النجاح في `CLAIMS` وأُودعت قبل أول تشغيل له.
 
 الحفظ في ملف مؤقت ثم إعادة تسميته، حتى لا يتلف إن انقطع التشغيل. ولا يُقرأ ملف داخل حلقة الحياة.
 """
@@ -27,7 +29,7 @@ import numpy as np
 
 from awareness import ACTIONS, JUDGED, NEEDS, REGIONS, Awareness
 from motor import FROM_AWARENESS, X_NAMES, Motor, options
-from nafs import PARAMS, WEIGHTS, forward
+from nafs import PARAMS, WEIGHTS, Net, forward
 from train import WIRES, connections, grow, init, prune
 
 NURSERY = Path(__file__).parent / "childhood"  # مؤقت، خارج git
@@ -42,15 +44,17 @@ SLEEP = ACTIONS.index("نوم")
 # خرائط كل مرحلة منفصلة. وما دون 1400 تعلّم منه الوعي فلا يُستعمل هنا
 MATURE_MAPS, DEV_MAPS = range(18_000, 18_064), range(20_000, 20_024)
 TRIM_MAPS = range(22_000, 22_096)  # كثيرة، لأن D على 24 خريطة يتأرجح أكثر مما يغيّره القصّ
-EXAM_MAPS, AWARE_MAPS = range(30_000, 30_048), range(31_000, 31_120)
-ONE_MAP, ONE_LIFE = 32_000, 30_000  # جسد واحد يعيش متصلًا عشرة أضعاف ما عاشه أي جسد في الطفولة
+# الامتحان الأول، قبل أن يتعلّم الوعي من مشي مخه، استهلك 30000–32000. فهذه خرائط الثاني
+EXAM_MAPS, AWARE_MAPS = range(34_000, 34_144), range(33_000, 33_120)
+HOME_MAPS = EXAM_MAPS[:48]  # قشرة زبير تتعلّم من الصفر على كل خريطة، نحو دقيقة لكل منها، فيكفيها بعضها
+ONE_MAP, ONE_LIFE = 35_000, 30_000  # جسد واحد يعيش متصلًا عشرة أضعاف ما عاشه أي جسد في الطفولة
 #: شروط النجاح: الفرق في D بين اثنين على الخرائط نفسها، ومجال 95% كله تحت الحد
 CLAIMS = {
     "يعيش أفضل من قشرة زبير": ("المخ الجديد", "قشرة زبير", 0.0),
     "يعيش أفضل منها ولو تعلّمت على خريطة الامتحان": ("المخ الجديد", "قشرة زبير على خريطة تعرفها", 0.0),
     "يعيش أفضل من المنعكس المكتوب باليد": ("المخ الجديد", "المنعكس", 0.0),
     "الوعي نافع: إسكاته يضرّ": ("المخ الجديد", "المخ الجديد بلا وعي", 0.0),
-    "التقليم لم يضرّ": ("المخ الجديد", "الطفولة قبل النضج", 0.05),
+    "تعلّم الوعي من مشي مخه لم يضرّ الجسد": ("المخ الجديد", "المخ قبل هذا التعلّم", 0.05),
 }
 
 Params = dict[str, np.ndarray]
@@ -320,6 +324,44 @@ def settle(p: Params, z: np.ndarray, y: np.ndarray, rng, steps: int = 6000) -> P
     return {k: v.astype(np.float32) for k, v in p.items()}
 
 
+def before_change() -> Motor:
+    """المخ كما كان قبل آخر تغيير في الوعي: الوعي القديم والحركة التي اعتادته."""
+    old, mind = load(NURSERY / "before_awareness.npz"), Awareness.load()
+    mind.nets = {r: {k: old[f"{r}/{k}"] for k in net} for r, net in mind.nets.items()}
+    # منطقة زادت حواسها في آخر القائمة: كانت لا تلتفت إليها، فأوزانها صفر
+    extra = len(Awareness.load().nets["end"]["x_mean"]) - len(mind.nets["end"]["x_mean"])
+    for k in ("skip", "w1", "x_mean", "x_std"):
+        v = mind.nets["end"][k]
+        pad = np.full((extra, *v.shape[1:]), k == "x_std", v.dtype)
+        mind.nets["end"][k] = np.concatenate([v, pad])
+    return Motor(Net.load(NURSERY / "before_motor.npz"), mind)
+
+
+def both_minds(maps) -> tuple[np.ndarray, np.ndarray]:
+    """لحظات من حياة المخ القديم، بما يعرفه فيها عن كل فعل بالوعي القديم ثم بالجديد."""
+    motor, seen = before_change(), []
+    live(lambda _, s: motor.decide(s), maps, 1500, slip=0.1, record=seen)
+    senses = np.stack(seen)[5::10]
+    senses = senses.reshape(-1, senses.shape[-1])
+    return options(motor.mind, senses), options(Awareness.load(), senses)
+
+
+def adapt(pool, old: Path) -> None:
+    save(NURSERY / "before_awareness.npz", **load(old))
+    motor = load(WEIGHTS / "motor.npz")
+    save(NURSERY / "before_motor.npz", **motor)
+    parts = pool.map(both_minds, [MATURE_MAPS[i::8] for i in range(8)], 1)
+    was, now = (np.concatenate(v) for v in zip(*parts, strict=True))
+    p, flat = {k: motor[k] for k in PARAMS}, (-1, was.shape[-1])
+    was, now = (((x - motor["x_mean"]) / motor["x_std"]).astype(np.float32) for x in (was, now))
+    y = forward(p, was.reshape(flat))[1].reshape(*was.shape[:2], -1)
+    p = settle(p, now, y, np.random.default_rng(0))
+    save(WEIGHTS / "motor.npz", **(motor | p))
+    scale = {k: motor[k] for k in ("x_mean", "x_std")}
+    d = np.concatenate(pool.map(body_says, [(p | scale, TRIM_MAPS[i::8]) for i in range(8)], 1)).mean()
+    print(f"بعد التكييف: {connections(p)} وصلة، D {d:.3f}")
+
+
 def body_says(job: tuple) -> np.ndarray:
     p, maps = job
     return live(childish(p, Awareness.load()), maps, LIFE)[0]
@@ -349,7 +391,7 @@ def mature(pool) -> None:
         y_std=np.ones(len(NEEDS), np.float32),
         x_names=np.array(X_NAMES),
         y_names=np.array([f"راحة: {need}" for need in NEEDS]),
-        source=np.array(f"جسد زبير في عالمه: {CHILDREN} أطفال، كل منهم {TICKS} نبضة"),
+        source=np.array(f"جسد زبير في عالمه: أفضل {CHILDREN} أطفال، عاش كل منهم {TICKS} نبضة"),
         stages=child["stages"],
         path=np.array([(connections(q), len(q["b1"]), d) for d, q in path], np.float32),
     )
@@ -373,7 +415,7 @@ def deaf(motor: Motor) -> Walker:
 def walkers(maps) -> dict[str, tuple[Walker, float]]:
     from zubair.tools.world_probe import make_reflex
 
-    motor = Motor.load()
+    motor, before = Motor.load(), before_change()
     rng, reflexes = np.random.default_rng(maps[0]), [make_reflex(s) for s in maps]
     return {
         "عشوائي": (lambda ws, _: rng.integers(0, len(ACTIONS), len(ws)), 0.0),
@@ -381,7 +423,7 @@ def walkers(maps) -> dict[str, tuple[Walker, float]]:
         "المنعكس": (lambda ws, _: np.array([r(w.observe()) for r, w in zip(reflexes, ws, strict=True)]), 0.0),
         "المخ الجديد": (lambda _, s: motor.decide(s), SLIP),
         "المخ الجديد بلا وعي": (deaf(motor), SLIP),
-        "الطفولة قبل النضج": (childish(best_child("aware"), motor.mind), SLIP),
+        "المخ قبل هذا التعلّم": (lambda _, s: before.decide(s), SLIP),
         "طفولة بلا وعي": (childish(best_child("blind"), motor.mind, aware=False), SLIP),
     }
 
@@ -451,11 +493,10 @@ def pace(motor: Motor) -> float:
 
 
 def exam(pool) -> None:
-    halls = pool.map(sit, [(EXAM_MAPS[i::8], None) for i in range(8)], 1)
+    halls = pool.map(sit, [(EXAM_MAPS[i : i + 6], None) for i in range(0, len(EXAM_MAPS), 6)], 1)
     d = {n: np.concatenate([h[n][0] for h in halls]) for n in halls[0]}
     stats = {n: [s for h in halls for s in h[n][1]] for n in d}
-    # القاعة i فيها الخرائط i وi+8 وi+16...، فيُحفظ الترتيب نفسه ليُقارن كل جسد بنظيره
-    homes = pool.map(at_home, [s for i in range(8) for s in EXAM_MAPS[i::8]], 1)
+    homes = pool.map(at_home, HOME_MAPS, 1)
     name = "قشرة زبير على خريطة تعرفها"
     d[name], stats[name] = np.concatenate([h[0] for h in homes]), [h[1][0] for h in homes]
     walks = {
@@ -475,6 +516,7 @@ def report(d: dict, stats: dict, walks: dict, motor: Motor, one: tuple[np.ndarra
         "# المخ الجديد في جسد زبير",
         "",
         f"{len(EXAM_MAPS)} خريطة لم تُستعمل في تعلّم ولا في اختيار، و{LIFE} نبضة على كل منها، وهي نفسها للجميع.",
+        f"إلا قشرة زبير على خريطة تعرفها، فهي على أول {len(HOME_MAPS)} منها.",
         "**D** مقياس زبير: كم يبتعد الجسد عن توازنه، والأقل أفضل. وبقية الأعمدة لكل 10 آلاف نبضة.",
         "",
         "| من يحرّك الجسد | D | إغماء | أكل نافع | أكل سام | شرب | وخز شوك |",
@@ -491,11 +533,10 @@ def report(d: dict, stats: dict, walks: dict, motor: Motor, one: tuple[np.ndarra
         "|---|---|---|---|---|",
     ]
     for claim, (a, b, limit) in CLAIMS.items():
-        low, high = spread(d[a] - d[b])
+        diff = d[a][: len(d[b])] - d[b]  # الخريطة نفسها أمام نفسها
+        low, high = spread(diff)
         verdict = "تحقق" if high < limit else "**لم يتحقق**"
-        lines.append(
-            f"| {claim} | {(d[a] - d[b]).mean():+.2f} | {low:+.2f} إلى {high:+.2f} | {limit:.2f} | {verdict} |"
-        )
+        lines.append(f"| {claim} | {diff.mean():+.2f} | {low:+.2f} إلى {high:+.2f} | {limit:.2f} | {verdict} |")
     lines += [
         "",
         "## جسد واحد، حياة واحدة",
@@ -506,7 +547,7 @@ def report(d: dict, stats: dict, walks: dict, motor: Motor, one: tuple[np.ndarra
         "",
         "## هل يبقى الوعي صائبًا حين يعيش بمخه؟",
         "",
-        f"تعلّم الوعي من جسد يمشي بمنعكس بسيط. هنا {len(AWARE_MAPS)} خريطة جديدة، مرة بالمنعكس ومرة بالمخ الجديد:",
+        f"تعلّم الوعي من المشيتين. هنا {len(AWARE_MAPS)} خريطة جديدة، مرة بالمنعكس ومرة بالمخ الجديد:",
         "",
         "| القدرة | يمشي بالمنعكس | يمشي بمخه |",
         "|---|---|---|",
@@ -530,7 +571,7 @@ def report(d: dict, stats: dict, walks: dict, motor: Motor, one: tuple[np.ndarra
     lines += [
         f"| المجموع | {stages[0].sum()} | {stages[-1].sum()} | {len(p['b1'])} | {connections(p)} |",
         "",
-        f"- قبل القصّ: {connections(young)} وصلة.",
+        f"- قبل القصّ: {connections(young)} وصلة. وبعد تغيّر الوعي كُيّفت الأوزان الباقية، ولم تُزد وصلة.",
         f"- قشرة زبير للمقارنة: {len(old['b0']) + len(old['b1'])} خلية و{sum(old[f'w{i}'].size for i in range(3))} وصلة.",
         f"- ما بقي موصولًا من أحكام الوعي: {int(used[FROM_AWARENESS].sum())} من {int(FROM_AWARENESS.sum())}.",
         f"- القرار الواحد: {pace(motor):.2f} ملّي ثانية على CPU بخيط واحد، ومعه أحكام الوعي.",
@@ -540,9 +581,10 @@ def report(d: dict, stats: dict, walks: dict, motor: Motor, one: tuple[np.ndarra
 
 
 def main() -> None:
-    stages = {"childhood", "mature", "exam"}
-    if len(sys.argv) != 3 or sys.argv[2] not in stages or not (Path(sys.argv[1]) / "zubair" / "world").is_dir():
-        raise SystemExit("الاستعمال: python train_motor.py <مجلد مستودع زبير> childhood|mature|exam")
+    words = {"childhood": 3, "mature": 3, "adapt": 4, "exam": 3}
+    ready = len(sys.argv) > 2 and len(sys.argv) == words.get(sys.argv[2])
+    if not ready or not (Path(sys.argv[1]) / "zubair" / "world").is_dir():
+        raise SystemExit("الاستعمال: python train_motor.py <مجلد مستودع زبير> childhood|mature|adapt <ملف>|exam")
     sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         if sys.argv[2] == "childhood":
@@ -553,6 +595,8 @@ def main() -> None:
                 print(f"{name}: D على خرائط التطوير {d:.3f}", flush=True)
         elif sys.argv[2] == "mature":
             mature(pool)
+        elif sys.argv[2] == "adapt":
+            adapt(pool, Path(sys.argv[3]))
         else:
             exam(pool)
 

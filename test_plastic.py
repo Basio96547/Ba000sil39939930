@@ -1,6 +1,7 @@
 """التعلّم المستمر: التدرّج، والمفاجأة، والعودة إلى الأصل."""
 
 import numpy as np
+import pytest
 
 import plastic as pl
 from awareness import NEEDS
@@ -87,3 +88,39 @@ def test_a_new_effect_is_learned_from_a_few_experiences():
         memory.review(net, rng, np.full(1, 3e-3))
     said = net.say(x)[0].sum(1)
     assert said[1] > said[0] + 0.1
+
+
+def lived(bodies: int = 2) -> pl.PlasticMind:
+    """مخ عاش قليلًا وتغيّرت أوزان كل جسد فيه تغيّرًا مختلفًا."""
+    mind, rng = pl.PlasticMind.load(bodies), np.random.default_rng(5)
+    senses = rng.random((bodies, 273)).astype(np.float32)
+    for _ in range(9):
+        mind.decide(senses)
+        mind.feel(np.zeros((bodies, len(NEEDS))), np.zeros(bodies, bool))
+    for net in (mind.motor.synapses, mind.ideas):
+        net.p = {k: v + rng.normal(0, 0.1, v.shape).astype(np.float32) * net.live[k] for k, v in net.p.items()}
+    mind.usual[:], mind.lately[:] = [0.2, 0.3], [0.1, 0.9]
+    return mind
+
+
+def test_what_was_learned_survives_being_switched_off(tmp_path):
+    mind = lived()
+    mind.save(tmp_path / "life.npz", body=1)
+    woke, x = (pl.PlasticMind.wake(tmp_path / "life.npz"), np.random.default_rng(6).random((1, 3, 36), np.float32))
+    assert np.array_equal(woke.ideas.say(x)[0], mind.ideas.say(np.repeat(x, 2, 0))[1])
+    for k, v in woke.motor.synapses.p.items():
+        assert np.array_equal(v[0], mind.motor.synapses.p[k][1])
+        assert np.array_equal(woke.motor.synapses.born[k][0], mind.motor.synapses.born[k][1])
+    assert np.array_equal(woke.places.when[0], mind.places.when[1]) and (woke.places.when >= 0).any()
+    assert (woke.usual[0], woke.lately[0], woke.beats) == (0.3, 0.9, mind.beats)
+    assert woke.now % pl.BEAT == 0 and woke.now >= mind.now
+    assert [f.name for f in tmp_path.iterdir()] == ["life.npz"]
+
+
+def test_a_life_from_another_brain_is_refused(tmp_path):
+    lived().save(tmp_path / "life.npz")
+    with np.load(tmp_path / "life.npz") as f:
+        life = dict(f)
+    np.savez(tmp_path / "other.npz", **life | {"workspace_w1": life["workspace_w1"][:, :-1]})
+    with pytest.raises(ValueError, match="workspace"):
+        pl.PlasticMind.wake(tmp_path / "other.npz")

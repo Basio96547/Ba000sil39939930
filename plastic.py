@@ -10,9 +10,15 @@
   زادت على ثلاثة أضعاف المعتاد في عمره تغيّرت، ثم تثبت من جديد حين يعود توقعه صائبًا.
 
 والاتصالات المقطوعة في التقليم لا تعود. كل شيء دفعات: لكل جسد أوزانه.
+
+    mind.save("حياتي.npz")              ما تعلّمه، وخريطة مكانه، وما يعتاده من مفاجأة
+    mind = PlasticMind.wake("حياتي.npz")   يستيقظ به. اللحظات التي كان يعيدها لا تُحفظ
 """
 
 from __future__ import annotations
+
+import os
+from pathlib import Path
 
 import numpy as np
 
@@ -163,6 +169,33 @@ class PlasticMind(Mind):
         self.steps = Memory(bodies, len(ACTIONS), len(self.motor.net.x_mean), KEEP, AHEAD, GAMMA)
         self.wins = Memory(bodies, ws.ROWS, len(ws.X_NAMES), KEEP // BEAT, 3, GAMMA**BEAT)
         self.usual, self.lately, self.beats = np.zeros(bodies), np.zeros(bodies), 0
+
+    def save(self, path: str | Path, body: int = 0) -> None:
+        """يحفظ حياة جسد واحد في npz. يُكتب جانبًا ثم يُبدَّل، فلا يتلف القديم إن انقطع الحفظ."""
+        path, spots = Path(path), self.places
+        life = {f"motor_{k}": v[body] for k, v in self.motor.synapses.p.items()}
+        life |= {f"workspace_{k}": v[body] for k, v in self.ideas.p.items()}
+        life |= {"what": spots.what[body], "colour": spots.colour[body], "when": spots.when[body]}
+        life |= {"usual": self.usual[body], "lately": self.lately[body], "beats": self.beats, "now": self.now}
+        aside = path.with_name(path.name + ".tmp")
+        with open(aside, "wb") as f:
+            np.savez_compressed(f, **life)
+        os.replace(aside, path)
+
+    @classmethod
+    def wake(cls, path: str | Path) -> PlasticMind:
+        """جسد واحد يستيقظ بما حفظه `save`. وما وُلد به يبقى أصله الذي يُشدّ إليه."""
+        mind = cls.load(1)
+        with np.load(path, allow_pickle=False) as f:
+            for name, net in (("motor", mind.motor.synapses), ("workspace", mind.ideas)):
+                got = {k: f[f"{name}_{k}"][None] for k in PARAMS}
+                if any(got[k].shape != net.p[k].shape for k in PARAMS):
+                    raise ValueError(f"{path}: أوزان {name} من نسخة أخرى من المخ")
+                net.p = net.slow = got
+            mind.places.what[0], mind.places.colour[0], mind.places.when[0] = (f["what"], f["colour"], f["when"])
+            mind.usual[0], mind.lately[0], mind.beats = (f["usual"], f["lately"], int(f["beats"]))
+            mind.now = -(-int(f["now"]) // BEAT) * BEAT  # يبدأ يقظته بمنافسة جديدة
+        return mind
 
     @property
     def openness(self) -> np.ndarray:

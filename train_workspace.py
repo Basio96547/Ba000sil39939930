@@ -295,7 +295,7 @@ def main() -> None:
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         if sys.argv[2] == "childhood":
             grown = pool.map(child, range(CHILDREN), 1)
-            d, name = min(grown)
+            name = min(grown)[1]
             print(grown)
             p = tm.load(NURSERY / name)
             tm.save(

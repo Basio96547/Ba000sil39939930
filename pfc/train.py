@@ -24,9 +24,8 @@ from pfc.cortex import WEIGHTS, confidence, thoughts
 
 WORKERS, WORLDS = 4, 16  # 64 متاهة في كل تحديث
 STEPS, LR = 8000, 2e-3
-GROWTH, GROW_STEPS, GROW_LR = 24, 5000, 1.5e-3  # خلايا تُضاف إلى المخطِّط إن لم يستغنِ عن شيء
+GROW_STEPS, GROW_LR = 5000, 1.5e-3  # بعد أن تولد في المخطِّط خلايا جديدة
 SETTLE_STEPS, SETTLE_LR = 2500, 5e-4  # بعد التقليم الأخير
-ALLOWED = 0.02  # أكبر انحراف متوسط يُسمح للتقليم أن يُحدثه في تقديراته
 LIVED, LIVES = 10, 4  # كم خطوة يعيشها فعلًا قبل أن يعتمد على تقديره، وكم مرة يعيد كل تجربة
 THOUGHTS = (14, 41)
 MEMORY_SPAN = 20  # أطول انتظار في التدريب
@@ -219,7 +218,7 @@ def train_monitor(p: net.Params) -> net.Params:
             grads.view[k][...] = v
         adam.step(flat.buffer, grads.buffer, META_LR * 0.5 * (1 + np.cos(np.pi * t / META_STEPS)))
     p = p | {k: v.copy() for k, v in flat.view.items()}
-    p = anatomy.prune(p, "meta", lambda t: anatomy.small(t, "meta", x[held : held + 4000]), ALLOWED)
+    p = anatomy.prune(p, "meta", lambda t: anatomy.small(t, "meta", x[held : held + 4000]), anatomy.ALLOWED)
     said = confidence(p, x[:held]) > 0.5
     print(f"المراقبة: {len(x)} لحظة، صدق التنبؤ {(said == y[:held]).mean(0)}، النسبة الأصلية {y.mean(0)}", flush=True)
     return p
@@ -228,7 +227,7 @@ def train_monitor(p: net.Params) -> net.Params:
 def shrink(p: net.Params) -> net.Params:
     rng = np.random.default_rng(SEED + 4)
     w = world.make(24, rng)
-    p = anatomy.prune_by_need(p, w, world.cues(w.goal, MEMORY_SPAN, rng), ALLOWED)
+    p = anatomy.prune_by_need(p, w, world.cues(w.goal, MEMORY_SPAN, rng))
     print("بعد التقليم:", anatomy.neurons(p), flush=True)
     return p
 
@@ -241,7 +240,7 @@ def main() -> None:
     born = anatomy.neurons(p)["plan"]
     p = shrink(p)
     if anatomy.neurons(p)["plan"] == born:
-        p = anatomy.grow(p, GROWTH, np.random.default_rng(SEED + 6))
+        p = anatomy.grow(p, anatomy.GROWTH, np.random.default_rng(SEED + 6))
         p = shrink(train_planner(p, GROW_STEPS, GROW_LR, SEED + 10))
     p = train_planner(p, SETTLE_STEPS, SETTLE_LR, SEED + 20)
     p = train_monitor(p)

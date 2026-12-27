@@ -69,7 +69,7 @@ def journeys(c: Prefrontal, w: world.Worlds, start: np.ndarray, rng, forget: boo
         c.hear(heard[:, t])
         if forget:
             c.memory = np.zeros_like(c.memory)
-    state, result, row = start.copy(), np.full(n, 0), np.arange(n)
+    state, result = start.copy(), np.full(n, 0)
     alive = np.ones(n, bool)
     for t in range(wait, wait + DEADLINE):
         c.hear(heard[:, t])

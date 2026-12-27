@@ -2,11 +2,17 @@
 
 قانون واحد بوجهين. الخلية التي لا يتغير السلوك بغيابها تُزال، وما كانت تقوله في المتوسط يُضاف إلى عتبة
 من يسمعها. والمخطِّط إن لم يجد ما يستغني عنه فهو أصغر من حاجته، فينمو.
+
+التقرير: python -m pfc.anatomy
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import numpy as np
 
@@ -19,6 +25,8 @@ REGIONS = {
     "meta": "المراقبة",
 }
 THINK = 30  # خطوات التفكير عند قياس الحاجة
+ALLOWED = 0.02  # أكبر انحراف متوسط يُسمح للتقليم أن يُحدثه في تقديراته
+GROWTH = 24  # خلايا تُضاف إلى المخطِّط إن لم يستغنِ عن شيء
 
 
 def neurons(p: net.Params) -> dict[str, int]:
@@ -36,10 +44,10 @@ def connections(p: net.Params) -> dict[str, int]:
 
 
 def work(p: net.Params, thoughts: float, cells: int = world.SIZE**2) -> float:
-    """عمليات الضرب والجمع في قرار واحد: المخطِّط يعمل في كل خانة، والباقي مرة لكل خطوة أو قرار."""
+    """عمليات الضرب والجمع في قرار واحد كما ينفذه cortex: الاندفاع والتخطيط في كل خانة، والمراقبة في خانته."""
     each = connections(p)
-    once = each["mem"] + each["habit"] + cells * p["plan_x"].size + p["plan_m"].size
-    return once + thoughts * (cells * p["plan_h"].size + p["plan_q"].size) + (thoughts + 1) * each["meta"]
+    once = each["mem"] + p["plan_m"].size + cells * (each["habit"] + p["plan_x"].size)
+    return once + thoughts * cells * (p["plan_h"].size + p["plan_q"].size) + (thoughts + 1) * each["meta"]
 
 
 def without(p: net.Params, region: str, i: int, usual: np.ndarray) -> net.Params:
@@ -126,7 +134,7 @@ def prune(p: net.Params, region: str, outcome: Callable, allowed: float) -> net.
     return p
 
 
-def prune_by_need(p: net.Params, w: world.Worlds, heard: np.ndarray, allowed: float) -> net.Params:
+def prune_by_need(p: net.Params, w: world.Worlds, heard: np.ndarray, allowed: float = ALLOWED) -> net.Params:
     """الذاكرة والمخطِّط والمسار الاندفاعي، بالقانون نفسه والحد نفسه."""
     around = net.look_around(w.seen())[w.valid.ravel()]
     for region in ("mem", "plan"):
@@ -134,7 +142,7 @@ def prune_by_need(p: net.Params, w: world.Worlds, heard: np.ndarray, allowed: fl
     return prune(p, "habit", lambda t: small(t, "habit", around), allowed)
 
 
-def needs(p: net.Params, allowed: float, seed: int) -> dict[str, dict[str, int]]:
+def needs(p: net.Params, seed: int) -> dict[str, dict[str, int]]:
     """الدماغ نفسه يُقلَّم في عوالم مختلفة الحاجات ← كم خلية بقيت في كل منطقة."""
     rng = np.random.default_rng(seed)
     full, narrow = world.make(24, rng), world.make(72, rng, 4)
@@ -144,4 +152,64 @@ def needs(p: net.Params, allowed: float, seed: int) -> dict[str, dict[str, int]]
         "الهدف لا يتغير أبدًا": (same, world.cues(same.goal, 20, rng, switch=0)),
         "عالم صغير، كل شيء فيه قريب": (narrow, world.cues(narrow.goal, 20, rng)),
     }
-    return {name: neurons(prune_by_need(p, w, heard, allowed)) for name, (w, heard) in lives.items()}
+    return {name: neurons(prune_by_need(p, w, heard)) for name, (w, heard) in lives.items()}
+
+
+def report(p: net.Params, lives: list[dict[str, dict[str, int]]], thoughts: float, patience: int) -> str:
+    now, wires = neurons(p), connections(p)
+    rng = np.random.default_rng(0)
+    peak = grow(net.init(rng), GROWTH, rng)  # أكبر ما بلغته قبل التقليم الأخير
+    lines = [
+        "# تشريح القشرة",
+        "",
+        "| المنطقة | الخلايا عند ذروة النمو | بعد التقليم | حصتها | الاتصالات |",
+        "|---|---|---|---|---|",
+    ]
+    for r, name in REGIONS.items():
+        share = now[r] / sum(now.values())
+        lines.append(f"| {name} | {neurons(peak)[r]} | {now[r]} | {share:.0%} | {wires[r]:,} |")
+    before, after, most = sum(neurons(peak).values()), sum(now.values()), sum(connections(peak).values())
+    lines += [
+        f"| **المجموع** | {before} | {after} | 100% | {sum(wires.values()):,} (كانت {most:,}) |",
+        "",
+        "## كفاءة المعالجة",
+        "",
+        "| ضربة وجمعة لكل قرار، بالمليون | |",
+        "|---|---|",
+        f"| قبل التقليم، وتفكير ثابت {patience} خطوة | {work(peak, patience) / 1e6:.1f} |",
+        f"| بعد التقليم، وتفكير ثابت {patience} خطوة | {work(p, patience) / 1e6:.1f} |",
+        f"| بعد التقليم، ويتوقف حين يكتفي ({thoughts:.1f} خطوة في المتوسط) | {work(p, thoughts) / 1e6:.1f} |",
+        "",
+        "## الحاجة تحدد الحجم",
+        "",
+        "الدماغ المدرَّب نفسه يُقلَّم بالقانون نفسه والحد نفسه في عوالم مختلفة. الأرقام خلايا باقية، متوسط "
+        f"{len(lives)} تجارب.",
+        "",
+        "| العالم | " + " | ".join(REGIONS[r] for r in ("mem", "plan", "habit")) + " |",
+        "|---|---|---|---|",
+    ]
+    for name in lives[0]:
+        left = [f"{np.mean([v[name][r] for v in lives]):.0f}" for r in ("mem", "plan", "habit")]
+        lines.append(f"| {name} | " + " | ".join(left) + " |")
+    lines += ["", "التقليم يُبقي خلية واحدة على الأقل، فالرقم 1 يعني أن المنطقة لا حاجة إليها."]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    from pfc import exam  # هنا لا في الأعلى: التدريب يستورد هذا الملف ولا يحتاج الامتحان
+    from pfc.cortex import PATIENCE, WEIGHTS, Prefrontal
+
+    c, rng = Prefrontal.load(), np.random.default_rng(200)
+    w = world.make(100, rng)
+    for cue in world.cues(w.goal, 20, rng).transpose(1, 0, 2):
+        c.hear(cue)
+    thoughts = exam.everywhere(c, w)[2][w.valid].mean()
+    with ProcessPoolExecutor(3) as pool:
+        lives = list(pool.map(needs, [c.p] * 3, (200, 201, 202)))
+    text = report(c.p, lives, thoughts, PATIENCE)
+    WEIGHTS.with_name("anatomy.md").write_text(text, encoding="utf-8")
+    print(text)
+
+
+if __name__ == "__main__":
+    main()

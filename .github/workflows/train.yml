@@ -42,7 +42,7 @@ jobs:
       - run: python train_language.py
       - run: python train_sentence.py
       - run: python train_hippocampus.py
-      - run: python train_awareness.py
+      # الوعي لا يُدرَّب هنا: الحركة ومساحة العمل تعوّدتا على أوزانه، وإعادة تكييفهما تحتاج مستودع زبير
       - run: cat weights/results.md weights/language.md weights/sentence.md weights/hippocampus.md weights/awareness.md >> "$GITHUB_STEP_SUMMARY"
       # بعد التدريب، لأن اختبارات السلوك تفحص الأوزان الجديدة. الفاشل منها يمنع الحفظ.
       - run: python -m pytest -q

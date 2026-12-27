@@ -38,6 +38,7 @@ jobs:
       - run: python train.py experience
       - run: python train.py motivation
       - run: python train.py defence
+      - run: python train.py brain
       - run: python train_language.py
       - run: python train_hippocampus.py
       - run: cat weights/results.md weights/language.md weights/hippocampus.md >> "$GITHUB_STEP_SUMMARY"

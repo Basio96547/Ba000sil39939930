@@ -1,16 +1,17 @@
 """يبني data/<المحور>.npz. يُشغَّل على الحاسوب عند تغيير القواعد أو المصادر، لا في التدريب.
 
 في كل ملف: x بشكل (N, X)، وy بشكل (N, Y)، وx_names، وy_names، وsource، وgroup بشكل (N,).
-group يمنع التسرّب: صفوف المجموعة الواحدة (شخص أو يوم) لا تنقسم بين التدريب والاختبار.
+group يمنع التسرّب: صفوف المجموعة الواحدة (شخص أو يوم أو دراسة) لا تنقسم بين التدريب والاختبار.
 
     python build_data.py          القواعد وحدها، بلا شبكة
-    python build_data.py --human  ومعها بيانات البشر من conda-forge (يحتاج requirements-data.txt)
+    python build_data.py --human  ومعها بيانات البشر والفئران (يحتاج requirements-data.txt، وينزّل نحو 330MB)
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
+import re
 import struct
 import sys
 import tarfile
@@ -43,9 +44,9 @@ def pack(axis: str, source: str, x_names, y_names, x, y, group) -> dict[str, np.
     }
 
 
-def write(axis: str, *table) -> None:
+def write(axis: str, *table, **extra: np.ndarray) -> None:
     DATA.mkdir(exist_ok=True)
-    np.savez_compressed(DATA / f"{axis}.npz", **pack(axis, *table))
+    np.savez_compressed(DATA / f"{axis}.npz", **pack(axis, *table), **extra)
 
 
 # ————— قواعد الدراسة —————
@@ -373,6 +374,90 @@ def build_resilience(mgm) -> None:
     )
 
 
+# ————— مراكز المشاعر في الدماغ: بشر وفئران —————
+
+GTEX = "https://storage.googleapis.com/adult-gtex/bulk-gex/v10/rna-seq/tpms-by-tissue/gene_tpm_v10_brain_{}.gct.gz"
+RECOUNT = "https://recount-opendata.s3.amazonaws.com/recount3/release/mouse/"
+#: المركز ووظيفته من الدراسة، ثم ملفه عند البشر، ثم اسمه في وصف عينات الفئران
+CENTRES = {
+    "اللوزة: الخوف والأهمية العاطفية": ("amygdala", r"amygdal"),
+    "الوطاء: وظائف الجسم والدوافع": ("hypothalamus", r"hypothalam"),
+    "الحصين: الذاكرة والسياق": ("hippocampus", r"hippocamp"),
+    "الحزامية: الألم والسلوك": ("anterior_cingulate_cortex_ba24", r"cingulate|\bacc\b"),
+}
+#: من recount3، بالوصف لا بالنتيجة: دراسات النسيج الكامل التي فيها مركزان من الأربعة فأكثر، ومعها
+#: SRP057486 لندرة الحزامية. خارجها SRP071868 (خلايا مفرزة) وSRP053401 (الوطاء فيها مخلوط بالمهاد).
+#: جُرّبت 8 دراسات أخرى للوزة وحدها، فلم ترفع الدقة وأضعفت الحزامية.
+MOUSE_STUDIES = (
+    *("SRP020526", "SRP057486", "SRP060648", "SRP062829", "SRP066127", "SRP073396", "SRP075473", "SRP102003"),
+    *("SRP102009", "SRP105434", "SRP132477", "SRP148574", "SRP181125", "SRP181622", "SRP316599"),
+)
+#: كيمياء المشاعر: النواقل العصبية والببتيدات وهرمونات التوتر ومستقبلاتها وما يصنعها وينقلها.
+#: اختيرت بالوظيفة قبل أي تدريب، لا بقدرتها على التمييز، وإلا ارتفعت الدقة كذبًا.
+EMOTION_GENES = re.compile(
+    r"HTR\d\w*|DRD\d|ADRA\d\w|ADRB\d|HRH\d|CHRM\d|CHRN[A-E]\d*|GABR[A-Z]\d?|GABBR\d|GLRA\d|GLRB|GRIA\d|GRIK\d"
+    r"|GRIN\d\w|GRM\d|OPR[A-Z]\d|PENK|PDYN|POMC|PNOC|OXT|OXTR|AVP|AVPR\d\w|CRH|CRHR\d|CRHBP|UCN\d?|TRH|TRHR|GHRH"
+    r"|SST|SSTR\d|NPY|NPY\dR|AGRP|CARTPT|GAL|GALR\d|CCK|CCK[AB]R|TAC\d|TACR\d|VIP|VIPR\d|ADCYAP1|ADCYAP1R1|NTS"
+    r"|NTSR\d|HCRT|HCRTR\d|PMCH|MCHR1|NMU|NMB|NMBR|GRP|GRPR|KISS1|GNRH1|CNR\d|FAAH|MGLL|DAGLA|TH|TPH\d|DDC|DBH"
+    r"|PNMT|HDC|CHAT|ACHE|GAD\d|SLC6A\d+|SLC17A[678]|SLC18A\d|SLC32A1|MAOA|MAOB|COMT|NR3C1|NR3C2|FKBP5|HSD11B1"
+    r"|ESR1|ESR2|PGR|AR|BDNF|NTRK2|MC[1-5]R|LEPR|GHSR|INSR|PRLR|THRA|THRB"
+)
+
+
+def build_brain() -> None:
+    import pandas as pd
+
+    def table(url: str, **how) -> pd.DataFrame:
+        with urllib.request.urlopen(url, timeout=300) as r:
+            return pd.read_csv(io.BytesIO(r.read()), sep="\t", compression="gzip", low_memory=False, **how)
+
+    # الجين نفسه في النوعين: الاسم نفسه، بحروف كبيرة عند الإنسان وصغيرة عند الفأر
+    gtf = table(RECOUNT + "annotations/gene_sums/mouse.gene_sums.M023.gtf.gz", header=None)
+    gtf = gtf[(gtf[2] == "gene") & gtf[8].str.contains('gene_type "protein_coding"')]
+    known = pd.DataFrame({k: gtf[8].str.extract(f'{k} "([^"]+)"')[0] for k in ("gene_id", "gene_name")})
+    known["length"], known["gene_name"] = gtf[5].astype(float), known["gene_name"].str.upper()
+    known = known[known["gene_name"].str.fullmatch(EMOTION_GENES)].drop_duplicates("gene_name", keep=False)
+
+    parts, centre, owner = [], [], []  # (جين × عينة)، ورقم المركز لكل عينة، وصاحبها: متبرع أو دراسة
+    for i, (tissue, _) in enumerate(CENTRES.values()):
+        d = table(GTEX.format(tissue), skiprows=2).drop(columns="Name")
+        d = d[d["Description"].isin(known["gene_name"])].drop_duplicates("Description", keep=False)
+        parts.append(d.set_index("Description"))
+        centre += [i] * parts[-1].shape[1]
+        owner += ["-".join(c.split("-")[:2]) for c in parts[-1].columns]
+    people, humans = len(set(owner)), len(owner)
+
+    for study in MOUSE_STUDIES:
+        folder = f"{RECOUNT}data_sources/sra/{{}}/{study[-2:]}/{study}/"
+        meta = table(folder.format("metadata") + f"sra.sra.{study}.MD.gz", dtype=str, quoting=3).fillna("")
+        about = meta[["sample_attributes", "sample_title", "experiment_title", "sample_name"]].agg(
+            " | ".join, axis=1
+        )
+        named = np.column_stack([about.str.lower().str.contains(word) for _, word in CENTRES.values()])
+        meta = meta.assign(centre=named.argmax(1))[named.sum(1) == 1].set_index("external_id")
+        sums = table(folder.format("gene_sums") + f"sra.gene_sums.{study}.M023.gz", skiprows=2, index_col=0)
+        meta = meta.loc[meta.index.intersection(sums.columns)]
+        # تُجمع قراءات العينة الواحدة، وتُقسم على طول الجين لتصير بوحدة بيانات البشر
+        d = sums.loc[known["gene_id"], meta.index].T.groupby(meta["sample_acc"]).sum().T
+        parts.append(d.div(known["length"].to_numpy(), axis=0).set_axis(known["gene_name"], axis=0))
+        centre += list(meta.groupby("sample_acc")["centre"].first()[d.columns])
+        owner += [study] * d.shape[1]
+
+    both = pd.concat(parts, axis=1, join="inner").sort_index()
+    x = both.to_numpy(float).T  # (N, G)
+    write(
+        "brain",
+        f"بشر وفئران: GTEx v10، {humans} عينة من {people} متبرعًا، وrecount3، "
+        f"{len(x) - humans} عينة من {len(MOUSE_STUDIES)} دراسة",
+        both.index.to_list(),
+        list(CENTRES),
+        np.log2(x / x.sum(1, keepdims=True) * 1e4 + 1),  # نصيب كل جين، فلا يهم عمق القراءة
+        np.eye(len(CENTRES))[centre],
+        np.unique(owner, return_inverse=True)[1],
+        animal=np.arange(len(x)) >= humans,
+    )
+
+
 def main() -> None:
     build_rules()
     build_hippocampus()
@@ -381,6 +466,7 @@ def main() -> None:
         build_personality(psych)
         build_emotion(psych)
         build_resilience(r_datasets("mgm"))
+        build_brain()
 
 
 if __name__ == "__main__":

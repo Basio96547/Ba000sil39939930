@@ -106,6 +106,29 @@ def test_rule_targets_stay_in_unit_range(axis):
         assert f["y"].min() >= 0 and f["y"].max() <= 1
 
 
+# ————— مراكز المشاعر: المشترك بين الإنسان والحيوان —————
+
+
+def test_brain_net_finds_the_centre_in_unseen_humans_and_animals():
+    with np.load(WEIGHTS / "brain.npz", allow_pickle=False) as f:
+        for kind in ("human", "animal"):
+            hits = f[f"hits_{kind}"]
+            assert np.trace(hits) / hits.sum() >= 0.9, f"{kind}: {hits.tolist()}"
+
+
+def test_brain_data_keeps_species_and_centres_straight():
+    with np.load(train.DATA / "brain.npz", allow_pickle=False) as f:
+        x, y, group, animal = f["x"], f["y"], f["group"], f["animal"]
+        genes, centres = list(f["x_names"]), [n.split(":")[0] for n in f["y_names"]]
+    assert (y.sum(1) == 1).all() and all(build_data.EMOTION_GENES.fullmatch(g) for g in genes)
+    assert not set(group[animal]) & set(group[~animal])
+    # حقائق تشريحية معروفة لم تُستعمل في البناء: الأوكسيتوسين والأوركسين يُصنعان في الوطاء
+    for gene in ("OXT", "HCRT"):
+        for kind in (animal, ~animal):
+            level = [x[kind & (y[:, c] == 1), genes.index(gene)].mean() for c in range(len(centres))]
+            assert centres[int(np.argmax(level))] == "الوطاء", gene
+
+
 # ————— النفس كاملة: اتجاهات من الدراسة —————
 
 
